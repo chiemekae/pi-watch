@@ -1,0 +1,10 @@
+{"type":"session","version":3,"id":"sess-demo-001","timestamp":"2026-12-03T10:00:00Z","cwd":"/tmp/demo-project"}
+{"type":"model_change","provider":"example-provider","modelId":"example-model-v1","timestamp":"2026-12-03T10:00:01Z"}
+{"type":"thinking_level_change","thinkingLevel":"high","timestamp":"2026-12-03T10:00:01Z"}
+{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-03T10:00:02Z","message":{"role":"user","content":[{"type":"text","text":"Inspect the project layout and run the unit tests."}]}}
+{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-03T10:00:03Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"First check the files in the repository, then execute pytest."},{"type":"text","text":"I will inspect the repository and run the **test suite** using `pytest`."},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls -la"}},{"type":"toolCall","id":"c2","name":"read","arguments":{"path":"README.md"}}]}}
+{"type":"message","id":"m3","parentId":"m2","timestamp":"2026-12-03T10:00:04Z","message":{"role":"toolResult","toolCallId":"c2","toolName":"read","content":[{"type":"text","text":"# Demo Project\nA small synthetic example."}],"isError":false}}
+{"type":"message","id":"m4","parentId":"m3","timestamp":"2026-12-03T10:00:04Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"README.md\nsrc/\ntests/"}],"isError":false}}
+{"type":"message","id":"m5","parentId":"m4","timestamp":"2026-12-03T10:00:05Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c3","name":"bash","arguments":{"command":"pytest -q"}}]}}
+{"type":"message","id":"m6","parentId":"m5","timestamp":"2026-12-03T10:00:06Z","message":{"role":"toolResult","toolCallId":"c3","toolName":"bash","content":[{"type":"text","text":"4 passed in 0.12s"}],"isError":false}}
+{"type":"message","id":"m7","parentId":"m6","timestamp":"2026-12-03T10:00:07Z","message":{"role":"assistant","content":[{"type":"text","text":"## Summary\nAll 4 tests passed."}]}}

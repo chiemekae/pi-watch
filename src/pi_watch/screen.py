@@ -198,6 +198,9 @@ def parse_input(buf: bytes, *, flush_bare_esc: bool = False) -> tuple[list[Actio
     return actions, buf[i:]
 
 
+DEFAULT_MAX_ITEMS = 5000
+
+
 class ViewportModel:
     """Pure state machine for the fullscreen transcript buffer and viewport."""
 
@@ -209,12 +212,16 @@ class ViewportModel:
         show_thinking: bool = False,
         pinned_prompt: bool = True,
         status_text: str = "",
+        max_items: int = DEFAULT_MAX_ITEMS,
     ):
         self.width = max(1, width)
         self.height = max(1, height)
         self.show_thinking = show_thinking
         self.pinned_prompt_enabled = pinned_prompt
-        self.status_text = status_text
+        self.status_text = one_line(clean(status_text))
+        self.max_items = max(1, max_items)
+        self._trim_batch = max(1, self.max_items // 10)
+        self.dropped_items = 0
         self.ended = False
 
         self.items: list[Item] = []
@@ -281,10 +288,41 @@ class ViewportModel:
             self.prompt_ranges.append((start, len(self.rows), preview))
         return len(new_rows)
 
+    def _dropped_marker_row(self) -> str:
+        noun = "item" if self.dropped_items == 1 else "items"
+        return f"{DIM}(… {self.dropped_items} older {noun} dropped){RESET}"
+
+    def _trim_if_needed(self) -> None:
+        if len(self.items) < self.max_items + self._trim_batch:
+            return
+        drop_count = len(self.items) - self.max_items
+        had_marker = self.dropped_items > 0
+        old_cut_row = self._item_starts[drop_count]
+        del self.items[:drop_count]
+        self.dropped_items += drop_count
+
+        # Remove dropped rows in place without re-rendering retained items
+        del self.rows[:old_cut_row]
+        self.rows.insert(0, self._dropped_marker_row())
+        row_shift = old_cut_row - 1  # inserted 1 marker row at index 0
+
+        del self._item_starts[:drop_count]
+        self._item_starts = [s - row_shift for s in self._item_starts]
+        self.prompt_ranges = [
+            (p_start - row_shift, p_end - row_shift, preview)
+            for p_start, p_end, preview in self.prompt_ranges
+            if p_start >= old_cut_row
+        ]
+
+        if not self.follow:
+            self.scroll_top = max(0, self.scroll_top - row_shift)
+        _ = had_marker
+
     def append(self, item: Item) -> None:
         """Append one logical item to the transcript buffer."""
         self.items.append(item)
         added = self._render_and_append(item)
+        self._trim_if_needed()
         if self.follow:
             _, _, max_scroll = self._layout_metrics()
             self.scroll_top = max_scroll
@@ -297,7 +335,7 @@ class ViewportModel:
             self.append(item)
 
     def set_status(self, text: str, *, ended: bool | None = None) -> None:
-        self.status_text = clean(text)
+        self.status_text = one_line(clean(text))
         if ended is not None:
             self.ended = ended
 
@@ -326,7 +364,7 @@ class ViewportModel:
         if height is not None:
             self.height = max(1, height)
 
-        self.rows = []
+        self.rows = [self._dropped_marker_row()] if self.dropped_items > 0 else []
         self._item_starts = []
         self.prompt_ranges = []
         for item in self.items:
@@ -534,6 +572,7 @@ class FullscreenView:
         show_thinking: bool = False,
         pinned_prompt: bool = True,
         status_text: str = "",
+        max_items: int = DEFAULT_MAX_ITEMS,
         stdout: typing.TextIO | None = None,
         stdin_fd: int | None = None,
     ):
@@ -546,6 +585,7 @@ class FullscreenView:
             show_thinking=show_thinking,
             pinned_prompt=pinned_prompt,
             status_text=status_text,
+            max_items=max_items,
         )
         self._inbox: queue.Queue[_Command] = queue.Queue()
         self._wake_r, self._wake_w = os.pipe()
@@ -636,7 +676,7 @@ class FullscreenView:
         self._stdout.write(text)
         self._stdout.flush()
 
-    def run(self, stop: threading.Event | None = None) -> int:
+    def run(self, stop: threading.Event | None = None, *, quit_code: int = 0) -> int:
         """Enter alternate screen and drive the UI loop until quit/interrupt/signal."""
         tty_fd, owned_tty = self._open_tty()
         old_termios = None
@@ -730,7 +770,7 @@ class FullscreenView:
                     outcome = self.model.handle_action(action)
                     dirty = True
                     if outcome == "quit":
-                        return 0
+                        return quit_code
                     if outcome == "interrupt":
                         return 130
 

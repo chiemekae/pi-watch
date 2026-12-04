@@ -23,7 +23,10 @@ from .follow import (
     LineEvent,
     SkipEvent,
     StdinFollower,
+    by_age,
+    describe_open_error,
 )
+from ._tail import open_regular
 from .plain import PlainView
 from .render import BannerItem, PlainLineItem, Transcript
 from .sanitize import DIM, RED
@@ -36,17 +39,33 @@ def _make_follower(
     poll: float,
     all_files: bool,
     follow: bool,
+    recursive: bool = False,
+    header_file: str | None = None,
 ) -> tuple[BaseFollower, str]:
     if target is None or target == "-":
         return StdinFollower(), "stdin"
     path = pathlib.Path(target)
     if path.is_dir():
         return (
-            DirFollower(path, poll=poll, line_cap=LINE_CAP, all_files=all_files, follow=follow),
+            DirFollower(
+                path,
+                poll=poll,
+                line_cap=LINE_CAP,
+                all_files=all_files,
+                follow=follow,
+                recursive=recursive,
+                header_file=header_file,
+            ),
             path.name or str(path),
         )
     return (
-        FileFollower(path, poll=poll, line_cap=LINE_CAP, follow=follow),
+        FileFollower(
+            path,
+            poll=poll,
+            line_cap=LINE_CAP,
+            follow=follow,
+            header_file=header_file,
+        ),
         path.name,
     )
 
@@ -159,6 +178,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Disable the 1-line pinned latest prompt bar at the top in fullscreen mode.",
     )
     parser.add_argument(
+        "--header-file",
+        default=None,
+        help="Optional text file to display before the session.",
+    )
+    parser.add_argument(
         "--poll",
         type=float,
         default=DEFAULT_POLL,
@@ -172,18 +196,35 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     target = args.path
+    recursive = False
     if target is None:
         if not sys.stdin.isatty():
             target = "-"
         else:
-            default_dir = pathlib.Path.home() / ".pi" / "agent" / "sessions"
-            if default_dir.is_dir():
-                target = str(default_dir)
-            else:
-                parser.error("pass a .jsonl file, a sessions directory, or '-' for stdin")
+            default_dir = pathlib.Path(
+                os.environ.get("PI_SESSIONS_DIR") or (pathlib.Path.home() / ".pi" / "agent" / "sessions")
+            )
+            if not default_dir.is_dir() or not by_age(str(default_dir), recursive=True):
+                print(
+                    f"pi-watch: no *.jsonl session files found under {default_dir} "
+                    "(pass a file, directory, or '-' for stdin)",
+                    file=sys.stderr,
+                )
+                return 2
+            target = str(default_dir)
+            recursive = True
 
     if args.poll <= 0:
         parser.error("--poll must be positive")
+
+    # Fail fast on refused file targets (symlinks, FIFOs, unreadable paths) before entering fullscreen.
+    if target != "-" and os.path.lexists(target) and (os.path.islink(target) or not os.path.isdir(target)):
+        try:
+            fd = open_regular(target)
+            os.close(fd)
+        except OSError as err:
+            print(f"pi-watch: {describe_open_error(target, err)}", file=sys.stderr)
+            return 1
 
     stdout_tty = sys.stdout.isatty()
     stdin_tty = sys.stdin.isatty()
@@ -201,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
         poll=args.poll,
         all_files=args.all,
         follow=not args.no_follow,
+        recursive=recursive,
+        header_file=args.header_file,
     )
     follower.start()
     stop = threading.Event()

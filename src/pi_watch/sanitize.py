@@ -164,7 +164,13 @@ def clip_ansi(line: str, max_cols: int) -> str:
                 has_sgr = True
                 pos = match.end()
                 continue
+            bad = ESCAPES.match(line, pos)
+            pos = bad.end() if bad else pos + 1
+            continue
         ch = line[pos]
+        if ch not in KEPT_CONTROLS and unicodedata.category(ch) in DROPPED:
+            pos += 1
+            continue
         w = cells(ch)
         if used + w > max_cols:
             break

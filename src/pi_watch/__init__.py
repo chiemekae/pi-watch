@@ -21,6 +21,9 @@ from .follow import (
     SubprocessFollower,
     by_age,
     decode_tagged_line,
+    describe_open_error,
+    read_preface_lines,
+    safe_name,
     standalone_source,
 )
 from .plain import BACKLOG_ITEMS, Backlog, PlainView
@@ -66,7 +69,7 @@ from .sanitize import (
     terminal_width,
     wrap,
 )
-from .screen import Action, FullscreenView, ViewportModel, parse_input
+from .screen import Action, DEFAULT_MAX_ITEMS, FullscreenView, ViewportModel, parse_input
 
 __version__ = "0.1.0"
 
@@ -87,6 +90,7 @@ __all__ = [
     "CallResultItem",
     "CaughtUpEvent",
     "DEFAULT_HEADER_CAP",
+    "DEFAULT_MAX_ITEMS",
     "DEFAULT_POLL",
     "DIM",
     "DROPPED",
@@ -128,11 +132,14 @@ __all__ = [
     "clip_rows",
     "cut",
     "decode_tagged_line",
+    "describe_open_error",
     "one_line",
     "paint",
     "parse_input",
+    "read_preface_lines",
     "render_item",
     "render_rows",
+    "safe_name",
     "split_long",
     "standalone_source",
     "terminal_width",

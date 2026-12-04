@@ -1,31 +1,57 @@
-"""Self-contained stdlib-only follower for Pi session JSONL files.
-
-This module intentionally has zero internal package imports so it can also be
-executed directly in an isolated subprocess (e.g. `python3 -I -c <source> ...`)
-to stream tagged lines over stdout:
-  F <name>     switched to / opened file <name>
-  L <payload>  one raw JSONL line
-  S <bytes>    skipped line exceeding line_cap
-  E            caught up to current EOF
-  H            periodic heartbeat (detects broken pipe)
-  P <line>     optional preface/header file line (alias B also accepted on decode)
-"""
+"""Followers for Pi session JSONL files, directories, stdin, and subprocess streams."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import pathlib
 import queue
-import stat
 import subprocess
 import sys
 import threading
-import time
 import typing
+
+from . import _tail
+from ._tail import (
+    DEFAULT_HEADER_CAP,
+    by_age as _flat_by_age,
+    drain as _drain,
+    make_state as _make_state,
+    open_regular as _open_regular,
+    read_header_lines as _read_header_lines,
+    safe_name,
+)
 
 LINE_CAP = 4 * 1024 * 1024
 DEFAULT_POLL = 0.5
-DEFAULT_HEADER_CAP = 256 * 1024
+
+
+def by_age(directory: str, recursive: bool = False) -> list[str]:
+    """Return regular *.jsonl filenames in `directory` (or immediate subfolders if recursive), oldest first."""
+    if not recursive:
+        return _flat_by_age(directory)
+    found: list[tuple[int, str]] = []
+
+    def scan(root: str, prefix: str) -> None:
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if entry.is_file(follow_symlinks=False):
+                        if safe_name(entry.name):
+                            rel = os.path.join(prefix, entry.name) if prefix else entry.name
+                            found.append((entry.stat(follow_symlinks=False).st_mtime_ns, rel))
+                    elif not prefix and entry.is_dir(follow_symlinks=False):
+                        try:
+                            entry.name.encode("utf-8", "strict")
+                        except UnicodeEncodeError:
+                            continue
+                        if not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in entry.name):
+                            scan(entry.path, entry.name)
+        except OSError:
+            pass
+
+    scan(directory, "")
+    return [name for _, name in sorted(found)]
 
 
 class FileEvent(typing.NamedTuple):
@@ -74,93 +100,27 @@ Event = typing.Union[
 
 
 def standalone_source() -> str:
-    """Return this module's source code for running under `python3 -I -c`."""
-    return pathlib.Path(__file__).read_text(encoding="utf-8")
+    """Return the slim stdlib-only tailer source (~3.6 KB) for `python3 -I -c`."""
+    return pathlib.Path(_tail.__file__).read_text(encoding="utf-8")
 
 
-def _open_regular(path: str) -> int:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError("not a regular file")
-    except OSError:
-        os.close(fd)
-        raise
-    return fd
+def read_preface_lines(path: str | os.PathLike[str], cap: int = DEFAULT_HEADER_CAP) -> list[str]:
+    """Read lines of a regular preface file (O_NOFOLLOW, capped); empty list on error."""
+    return [line.decode("utf-8", "replace") for line in _read_header_lines(os.fspath(path), cap)]
 
 
-def _make_state(fd: int) -> dict[str, typing.Any]:
-    return {"fd": fd, "at": 0, "done": 0, "buf": b"", "skip": None, "caught_up": False}
+def describe_open_error(path: str, err: OSError) -> str:
+    if err.errno == errno.ELOOP:
+        return f"refusing symlink: {path}"
+    return f"cannot open {path}: {err}"
 
 
-def _drain(
-    state: dict[str, typing.Any],
-    cap: int,
-    on_line: typing.Callable[[bytes], None],
-    on_skip: typing.Callable[[int], None],
+def _put(
+    q: queue.Queue[Event],
+    item: Event,
+    stop: threading.Event,
+    notify: typing.Callable[[], None] | None,
 ) -> None:
-    while True:
-        chunk = os.pread(state["fd"], 1 << 20, state["at"])
-        if not chunk:
-            return
-        state["at"] += len(chunk)
-        while chunk:
-            end = chunk.find(b"\n")
-            if state["skip"] is not None:
-                if end < 0:
-                    state["skip"] += len(chunk)
-                    break
-                on_skip(state["skip"] + end)
-                state["skip"] = None
-            elif end < 0:
-                state["buf"] += chunk
-                if len(state["buf"]) > cap:
-                    state["skip"], state["buf"] = len(state["buf"]), b""
-                break
-            else:
-                line = state["buf"] + chunk[:end]
-                state["buf"] = b""
-                if len(line) > cap:
-                    on_skip(len(line))
-                else:
-                    on_line(line)
-            chunk = chunk[end + 1 :]
-            state["done"] = state["at"] - len(chunk)
-
-
-def _read_header_lines(path: str, header_cap: int) -> list[bytes]:
-    try:
-        fd = _open_regular(path)
-    except OSError:
-        return []
-    try:
-        data = b""
-        while len(data) < header_cap:
-            chunk = os.read(fd, header_cap - len(data))
-            if not chunk:
-                break
-            data += chunk
-    finally:
-        os.close(fd)
-    if not data:
-        return []
-    return data.rstrip(b"\n").split(b"\n")
-
-
-def by_age(directory: str) -> list[str]:
-    """Return regular *.jsonl filenames in `directory`, oldest mtime first."""
-    found: list[tuple[int, str]] = []
-    try:
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
-                    found.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
-    except OSError:
-        pass
-    return [name for _, name in sorted(found)]
-
-
-def _put(q: queue.Queue[Event], item: Event, stop: threading.Event, notify: typing.Callable[[], None] | None) -> None:
     while not stop.is_set():
         try:
             q.put(item, timeout=0.2)
@@ -226,6 +186,8 @@ class FileFollower(BaseFollower):
         poll: float = DEFAULT_POLL,
         line_cap: int = LINE_CAP,
         follow: bool = True,
+        header_file: str | os.PathLike[str] | None = None,
+        header_cap: int = DEFAULT_HEADER_CAP,
         queue_size: int = 4096,
         notify: typing.Callable[[], None] | None = None,
     ):
@@ -234,21 +196,33 @@ class FileFollower(BaseFollower):
         self.poll = poll
         self.line_cap = line_cap
         self.follow = follow
+        self.header_file = os.fspath(header_file) if header_file is not None else None
+        self.header_cap = header_cap
 
     def _run(self) -> None:
         state: dict[str, typing.Any] | None = None
+        header_sent = False
         try:
             while not self._stop.is_set():
                 if state is None:
                     try:
                         fd = _open_regular(self.path)
-                    except OSError as err:
+                    except FileNotFoundError as err:
                         if not self.follow:
-                            self._emit(ErrorLineEvent(str(err).encode("utf-8", "replace")))
+                            self._emit(ErrorLineEvent(describe_open_error(self.path, err).encode("utf-8", "replace")))
                             self._emit(EofEvent(1))
                             return
                         self._stop.wait(self.poll)
                         continue
+                    except OSError as err:
+                        # Symlink (ELOOP), FIFO/device ("not a regular file"), permission denied, directory, etc.
+                        self._emit(ErrorLineEvent(describe_open_error(self.path, err).encode("utf-8", "replace")))
+                        self._emit(EofEvent(1))
+                        return
+                    if self.header_file and not header_sent:
+                        header_sent = True
+                        for line in _read_header_lines(self.header_file, self.header_cap):
+                            self._emit(HeaderLineEvent(line.decode("utf-8", "replace")))
                     state = _make_state(fd)
                     self._emit(FileEvent(os.path.basename(self.path)))
                 _drain(
@@ -281,6 +255,7 @@ class DirFollower(BaseFollower):
         line_cap: int = LINE_CAP,
         all_files: bool = False,
         follow: bool = True,
+        recursive: bool = False,
         header_file: str | os.PathLike[str] | None = None,
         header_cap: int = DEFAULT_HEADER_CAP,
         queue_size: int = 4096,
@@ -292,6 +267,7 @@ class DirFollower(BaseFollower):
         self.line_cap = line_cap
         self.all_files = all_files
         self.follow = follow
+        self.recursive = recursive
         self.header_file = os.fspath(header_file) if header_file is not None else None
         self.header_cap = header_cap
 
@@ -312,7 +288,7 @@ class DirFollower(BaseFollower):
                 for line in _read_header_lines(self.header_file, self.header_cap):
                     self._emit(HeaderLineEvent(line.decode("utf-8", "replace")))
             if self.all_files:
-                for name in by_age(self.directory)[:-1]:
+                for name in by_age(self.directory, recursive=self.recursive)[:-1]:
                     if self._stop.is_set():
                         return
                     try:
@@ -334,7 +310,7 @@ class DirFollower(BaseFollower):
                         lambda line: self._emit(LineEvent(line)),
                         lambda size: self._emit(SkipEvent(size)),
                     )
-                names = by_age(self.directory)
+                names = by_age(self.directory, recursive=self.recursive)
                 newest = names[-1] if names else None
                 if newest and newest != current:
                     try:
@@ -396,7 +372,6 @@ class StdinFollower(BaseFollower):
                     else:
                         self._emit(LineEvent(line))
                 else:
-                    # Either EOF without newline or line exceeded cap.
                     if len(raw) <= self.line_cap:
                         self._emit(LineEvent(raw))
                         break
@@ -471,96 +446,3 @@ class SubprocessFollower(BaseFollower):
         with contextlib.suppress(OSError):
             proc.stdout.close()
         self._emit(EofEvent(proc.wait()))
-
-
-def _cli_main(argv: list[str]) -> int:
-    """Subprocess entrypoint: stream tagged lines for a sessions directory.
-
-    argv: <sessions_dir> <poll> <line_cap> <all_files 0|1> [header_file [header_cap]]
-    """
-    sessions = argv[0]
-    poll = float(argv[1])
-    cap = int(argv[2])
-    all_files = argv[3] == "1"
-    header_file = argv[4] if len(argv) > 4 and argv[4] else None
-    header_cap = int(argv[5]) if len(argv) > 5 else DEFAULT_HEADER_CAP
-
-    out = sys.stdout.buffer
-    files: dict[str, dict[str, typing.Any]] = {}
-    current: str | None = None
-    last_beat = 0.0
-    parent = os.getppid()
-
-    def emit(tag: bytes, payload: bytes = b"") -> None:
-        out.write(tag + (b" " + payload if payload else b"") + b"\n")
-        out.flush()
-
-    def open_name(name: str) -> dict[str, typing.Any]:
-        if name not in files:
-            fd = _open_regular(os.path.join(sessions, name))
-            files[name] = _make_state(fd)
-        else:
-            files[name].update(at=files[name]["done"], buf=b"", skip=None)
-        return files[name]
-
-    try:
-        if header_file:
-            for line in _read_header_lines(header_file, header_cap):
-                emit(b"P", line)
-        if all_files:
-            for name in by_age(sessions)[:-1]:
-                try:
-                    st = open_name(name)
-                except OSError:
-                    continue
-                emit(b"F", name.encode())
-                _drain(
-                    st,
-                    cap,
-                    lambda line: emit(b"L", line),
-                    lambda size: emit(b"S", str(size).encode()),
-                )
-        while True:
-            if current is not None:
-                _drain(
-                    files[current],
-                    cap,
-                    lambda line: emit(b"L", line),
-                    lambda size: emit(b"S", str(size).encode()),
-                )
-            names = by_age(sessions)
-            name = names[-1] if names else None
-            if name and name != current:
-                try:
-                    st = open_name(name)
-                except OSError:
-                    name = None
-                else:
-                    current = name
-                    emit(b"F", name.encode())
-                    _drain(
-                        st,
-                        cap,
-                        lambda line: emit(b"L", line),
-                        lambda size: emit(b"S", str(size).encode()),
-                    )
-                    if not st["caught_up"]:
-                        st["caught_up"] = True
-                        emit(b"E")
-            if time.monotonic() - last_beat > 5:
-                last_beat = time.monotonic()
-                emit(b"H")
-            if os.getppid() != parent:
-                break
-            time.sleep(poll)
-    except (BrokenPipeError, KeyboardInterrupt):
-        pass
-    finally:
-        for st in files.values():
-            with contextlib.suppress(OSError):
-                os.close(st["fd"])
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(_cli_main(sys.argv[1:]))

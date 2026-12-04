@@ -148,19 +148,44 @@ class ViewportModelTests(unittest.TestCase):
             self.assertLessEqual(s.cells(plain(line)), 10)
 
     def test_hostile_prompt_and_status_are_clean_in_fullscreen_bars(self) -> None:
+        # Also verify __init__ cleans status_text and flattens newlines/tabs (no OSC leak through clip_ansi)
+        m_init = sc.ViewportModel(80, 14, status_text="a\x1b]0;init-evil\x07b\nc\td")
+        self.assertEqual(m_init.status_text, "ab c d")
+        for line in m_init.screen_lines():
+            self.assertNotIn("\x1b", plain(line))
+            self.assertNotIn("\x07", line)
+
         m = sc.ViewportModel(80, 14, pinned_prompt=True)
-        m.set_status("sess\x1b]0;evil\x07.jsonl", ended=True)
+        m.set_status("sess\x1b]0;evil\x07.jsonl\nnext\ttab", ended=True)
+        self.assertEqual(m.status_text, "sess.jsonl next tab")
         m.append(r.PromptItem("hello\x1b[2J\x1b]0;pwn\x07\u202eworld"))
         for i in range(20):
             m.append(r.TextItem(f"line {i}"))
         lines = m.screen_lines()
         self.assertIn("finished", plain(lines[-1]))
-        self.assertIn("sess.jsonl", plain(lines[-1]))
+        self.assertIn("sess.jsonl next tab", plain(lines[-1]))
         self.assertIn("helloworld", plain(lines[0]))
         for line in lines:
             self.assertNotIn("\x1b", plain(line))
             self.assertNotIn("\x07", line)
             self.assertNotIn("\u202e", line)
+
+    def test_retained_items_cap_drops_oldest_and_shows_marker(self) -> None:
+        m = sc.ViewportModel(80, 16, max_items=50)
+        for i in range(120):
+            m.append(r.TextItem(f"msg {i}"))
+        self.assertLessEqual(len(m.items), 55)
+        self.assertGreater(m.dropped_items, 0)
+        self.assertIn("older items dropped", plain(m.rows[0]))
+        self.assertIn("msg 119", "\n".join(plain(x) for x in m.screen_lines()))
+        # Relayout keeps the dropped marker and stays consistent
+        m.relayout(width=60, height=14)
+        self.assertIn("older items dropped", plain(m.rows[0]))
+
+    def test_clip_ansi_strips_non_sgr_escapes_defense_in_depth(self) -> None:
+        out = s.clip_ansi("ok\x1b]0;title\x07\x1b[2Jend", 20)
+        self.assertEqual(plain(out), "okend")
+        self.assertNotIn("\x1b", plain(out))
 
     def test_toggle_pinned_prompt_hides_and_restores_bar(self) -> None:
         m = self.make_populated_model()
@@ -204,6 +229,53 @@ class CliPlainTests(unittest.TestCase):
         out = plain(done.stdout)
         self.assertIn("✻ First check the files in the repository", out)
         self.assertIn("All 4 tests passed.", out)
+
+    def test_cli_refuses_symlink_in_follow_mode_immediately(self) -> None:
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            link = pathlib.Path(tmp) / "link.jsonl"
+            os.symlink(FIXTURE, link)
+            env = {"PYTHONPATH": str(pathlib.Path(__file__).resolve().parent.parent / "src")}
+            done = subprocess.run(
+                [sys.executable, "-m", "pi_watch.cli", "--plain", str(link)],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=5,
+            )
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("refusing symlink", done.stderr)
+
+    def test_cli_default_path_scans_subfolders_or_reports_empty(self) -> None:
+        import os, tempfile
+        from unittest import mock
+        from pi_watch import cli
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = pathlib.Path(tmp) / ".pi" / "agent" / "sessions"
+            sessions.mkdir(parents=True)
+            # Empty default sessions dir reports clearly with code 2
+            with mock.patch.dict(os.environ, {"HOME": tmp, "PI_SESSIONS_DIR": ""}, clear=False), \
+                 mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                 mock.patch.object(sys.stdout, "isatty", return_value=False):
+                buf = []
+                with mock.patch("sys.stderr") as fake_err:
+                    fake_err.write.side_effect = buf.append
+                    code = cli.main(["--plain", "--no-follow"])
+                self.assertEqual(code, 2)
+                self.assertIn("no *.jsonl session files found", "".join(buf))
+
+            # Populated subfolder picks the newest *.jsonl across subfolders
+            sub = sessions / "--project-a--"
+            sub.mkdir()
+            (sub / "s1.jsonl").write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": tmp, "PI_SESSIONS_DIR": ""}, clear=False), \
+                 mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                 mock.patch.object(sys.stdout, "isatty", return_value=False):
+                out_lines = []
+                with mock.patch("builtins.print", side_effect=lambda *a, **kw: out_lines.append(" ".join(map(str, a)))):
+                    code = cli.main(["--plain", "--from-start", "--no-follow"])
+                self.assertEqual(code, 0)
+                self.assertIn("All 4 tests passed.", plain("\n".join(out_lines)))
 
 
 if __name__ == "__main__":

@@ -155,6 +155,53 @@ class StandaloneSubprocessFollowerTests(unittest.TestCase):
             handle.write(b'{"n": 2}\n')
         self.assertIsNotNone(proc.wait(5.0))
 
+    def test_filename_with_newline_or_control_chars_cannot_inject_protocol_lines(self) -> None:
+        self.sessions.mkdir(parents=True)
+        evil = self.sessions / "bad\nP fake brief\nE.jsonl"
+        evil.write_bytes(b'{"evil": 1}\n')
+        real = self.sessions / "real.jsonl"
+        real.write_bytes(b'{"ok": 1}\n')
+        os.utime(real, (1000, 1000))
+        os.utime(evil, (2000, 2000))
+        got = self.lines_until(self.start(), b"E")
+        self.assertEqual(got, [b"F real.jsonl", b'L {"ok": 1}', b"E"])
+
+    def test_non_utf8_and_control_filenames_rejected_by_safe_name_and_by_age(self) -> None:
+        self.assertTrue(f.safe_name("2026-12-03_abc.jsonl"))
+        self.assertFalse(f.safe_name("bad\nE.jsonl"))
+        self.assertFalse(f.safe_name("bad\r.jsonl"))
+        self.assertFalse(f.safe_name("bad\x1b[2J.jsonl"))
+        self.assertFalse(f.safe_name("bad\udcff.jsonl"))
+        self.assertFalse(f.safe_name("notes.txt"))
+
+        # Simulate Linux surrogate-escaped non-UTF-8 entry in os.scandir
+        class FakeStat:
+            st_mtime_ns = 9999
+
+        class FakeEntry:
+            def __init__(self, name: str):
+                self.name = name
+
+            def is_file(self, follow_symlinks: bool = False) -> bool:
+                return True
+
+            def stat(self, follow_symlinks: bool = False) -> FakeStat:
+                return FakeStat()
+
+        class FakeScan:
+            def __enter__(self):
+                return iter([FakeEntry("bad\udcff.jsonl"), FakeEntry("evil\nP x.jsonl"), FakeEntry("good.jsonl")])
+
+            def __exit__(self, *args):
+                return False
+
+        from unittest import mock
+        with mock.patch("os.scandir", return_value=FakeScan()):
+            self.assertEqual(f.by_age("/tmp/fake"), ["good.jsonl"])
+
+    def test_standalone_source_is_compact(self) -> None:
+        self.assertLess(len(f.standalone_source().encode("utf-8")), 5000)
+
 
 class InProcessFollowerTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -228,6 +275,36 @@ class InProcessFollowerTests(unittest.TestCase):
         self.addCleanup(follower.stop)
         got = collect_until(follower.events, lambda e: isinstance(e, f.CaughtUpEvent))
         self.assertEqual(got, [f.FileEvent("one.jsonl"), f.LineEvent(b'{"ok": true}'), f.CaughtUpEvent()])
+
+    def test_file_follower_reports_symlink_and_fifo_in_follow_mode(self) -> None:
+        target = self.root / "real.jsonl"
+        target.write_bytes(b'{"n": 1}\n')
+        link = self.root / "link.jsonl"
+        os.symlink(target, link)
+        fifo = self.root / "pipe.jsonl"
+        os.mkfifo(fifo)
+
+        for refused, expected_text in ((link, "refusing symlink"), (fifo, "not a regular file")):
+            with self.subTest(path=refused.name):
+                follower = f.FileFollower(refused, poll=0.02, follow=True).start()
+                self.addCleanup(follower.stop)
+                got = collect_until(follower.events, lambda e: isinstance(e, f.EofEvent), limit=2.0)
+                self.assertEqual(got[-1], f.EofEvent(1))
+                errors = [e.raw.decode("utf-8", "replace") for e in got if isinstance(e, f.ErrorLineEvent)]
+                self.assertTrue(any(expected_text in msg for msg in errors), got)
+
+    def test_recursive_by_age_finds_newest_across_subfolders(self) -> None:
+        root = self.root / "pi-sessions"
+        (root / "proj-a").mkdir(parents=True)
+        (root / "proj-b").mkdir(parents=True)
+        old = root / "proj-a" / "old.jsonl"
+        new = root / "proj-b" / "new.jsonl"
+        old.write_bytes(b'{"n": 1}\n')
+        new.write_bytes(b'{"n": 2}\n')
+        os.utime(old, (1000, 1000))
+        os.utime(new, (2000, 2000))
+        self.assertEqual(f.by_age(str(root), recursive=False), [])
+        self.assertEqual(f.by_age(str(root), recursive=True), [os.path.join("proj-a", "old.jsonl"), os.path.join("proj-b", "new.jsonl")])
 
 
 if __name__ == "__main__":

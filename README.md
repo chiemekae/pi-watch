@@ -14,6 +14,9 @@ A zero-dependency, read-only live terminal viewer for Pi coding-agent session `.
 ## Usage
 
 ```bash
+# Follow the newest session across ~/.pi/agent/sessions/*/*.jsonl (or $PI_SESSIONS_DIR)
+pi-watch
+
 # Follow a single session file live
 pi-watch /path/to/session.jsonl
 
@@ -41,6 +44,7 @@ pi-watch --plain --from-start /path/to/session.jsonl
 | `--plain` | Append-only stdout mode (automatic when stdout is not a TTY) |
 | `--fullscreen` | Fullscreen TUI mode (default when stdin and stdout are TTYs) |
 | `--no-pinned-prompt` | Hide the 1-line pinned latest prompt bar at the top in fullscreen mode |
+| `--header-file PATH` | Optional text file to display before the session |
 | `--poll SECONDS` | Polling interval in seconds (default: `0.5`) |
 
 ### Fullscreen controls

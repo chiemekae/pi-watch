@@ -2,6 +2,8 @@
 
 A zero-dependency, read-only live terminal viewer for Pi coding-agent session `.jsonl` files.
 
+![pi-watch demo](https://raw.githubusercontent.com/chiemekae/pi-watch/main/assets/demo.gif)
+
 `pi-watch` follows a session file, a sessions directory (automatically switching when a newer `.jsonl` file appears), or lines piped on `stdin`, and renders the conversation live in a clean terminal layout:
 
 - **Prompts** as shaded blocks starting with `❯`
@@ -10,6 +12,18 @@ A zero-dependency, read-only live terminal viewer for Pi coding-agent session `.
 - **Fullscreen mode** (default on an interactive TTY) with an independent scroll buffer, mouse-wheel scrolling, live appends while scrolled up, a clickable **`↓ Jump to bottom`** bar, a 1-line **pinned latest prompt** bar at the top, and clean re-wrapping on terminal resize
 - **Plain append-only mode** (`--plain`, or automatically when output is piped)
 - **Hostile-input sanitization:** every string from a session file is stripped of terminal escape sequences (7-bit and 8-bit CSI, OSC, DCS, APC, PM, SOS), control characters (except `\n` and `\t`), DEL, C1 controls, and Unicode format characters before any styling is added
+
+## Install
+
+```bash
+# Run directly without installing
+uvx pi-watch
+
+# Or install as a CLI tool
+uv tool install pi-watch
+# pipx install pi-watch
+# pip install pi-watch
+```
 
 ## Usage
 

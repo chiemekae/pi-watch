@@ -8,6 +8,9 @@ version = "0.1.0"
 description = "Read-only live terminal viewer for Pi coding-agent session files"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "chiemekae" }]
+keywords = ["pi", "coding-agent", "tui", "terminal", "jsonl", "viewer"]
 requires-python = ">=3.10"
 dependencies = []
 classifiers = [
@@ -21,6 +24,11 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Terminals",
 ]
+
+[project.urls]
+Homepage = "https://github.com/chiemekae/pi-watch"
+Repository = "https://github.com/chiemekae/pi-watch"
+Issues = "https://github.com/chiemekae/pi-watch/issues"
 
 [project.scripts]
 pi-watch = "pi_watch.cli:main"

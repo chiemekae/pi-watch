@@ -5,7 +5,7 @@ import collections
 import dataclasses
 import typing
 
-from .render import BannerItem, Item, render_item
+from .render import Item, render_item
 from .sanitize import DIM, paint, terminal_width
 
 BACKLOG_ITEMS = 20

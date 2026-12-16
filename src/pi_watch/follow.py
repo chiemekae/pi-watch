@@ -253,6 +253,12 @@ class DirFollower(BaseFollower):
         files: dict[str, dict[str, typing.Any]] = {}
         current: str | None = None
 
+        def on_line(line: bytes) -> None:
+            self._emit(LineEvent(line))
+
+        def on_skip(size: int) -> None:
+            self._emit(SkipEvent(size))
+
         def open_name(name: str) -> dict[str, typing.Any]:
             if name not in files:
                 fd = _open_regular(os.path.join(self.directory, name))
@@ -274,20 +280,10 @@ class DirFollower(BaseFollower):
                     except OSError:
                         continue
                     self._emit(FileEvent(name))
-                    _drain(
-                        st,
-                        self.line_cap,
-                        lambda line: self._emit(LineEvent(line)),
-                        lambda size: self._emit(SkipEvent(size)),
-                    )
+                    _drain(st, self.line_cap, on_line, on_skip)
             while not self._stop.is_set():
                 if current is not None:
-                    _drain(
-                        files[current],
-                        self.line_cap,
-                        lambda line: self._emit(LineEvent(line)),
-                        lambda size: self._emit(SkipEvent(size)),
-                    )
+                    _drain(files[current], self.line_cap, on_line, on_skip)
                 names = by_age(self.directory, recursive=self.recursive)
                 newest = names[-1] if names else None
                 if newest and newest != current:
@@ -298,12 +294,7 @@ class DirFollower(BaseFollower):
                     else:
                         current = newest
                         self._emit(FileEvent(newest))
-                        _drain(
-                            st,
-                            self.line_cap,
-                            lambda line: self._emit(LineEvent(line)),
-                            lambda size: self._emit(SkipEvent(size)),
-                        )
+                        _drain(st, self.line_cap, on_line, on_skip)
                         if not st["caught_up"]:
                             st["caught_up"] = True
                             self._emit(CaughtUpEvent())

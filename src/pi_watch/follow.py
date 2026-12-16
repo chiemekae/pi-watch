@@ -109,17 +109,10 @@ def describe_open_error(path: str, err: OSError) -> str:
     return f"cannot open {path}: {err}"
 
 
-def _put(
-    q: queue.Queue[Event],
-    item: Event,
-    stop: threading.Event,
-    notify: typing.Callable[[], None] | None,
-) -> None:
+def _put(q: queue.Queue[Event], item: Event, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             q.put(item, timeout=0.2)
-            if notify is not None:
-                notify()
             return
         except queue.Full:
             pass
@@ -139,7 +132,7 @@ def decode_tagged_line(raw: bytes) -> Event | None:
             return SkipEvent(int(payload))
         except ValueError:
             return SkipEvent(0)
-    if tag in (b"P", b"B"):
+    if tag == b"P":
         return HeaderLineEvent(payload.decode("utf-8", "replace"))
     if tag == b"H":
         return None
@@ -147,14 +140,13 @@ def decode_tagged_line(raw: bytes) -> Event | None:
 
 
 class BaseFollower:
-    def __init__(self, queue_size: int = 4096, notify: typing.Callable[[], None] | None = None):
-        self.events: queue.Queue[Event] = queue.Queue(maxsize=queue_size)
+    def __init__(self) -> None:
+        self.events: queue.Queue[Event] = queue.Queue(maxsize=4096)
         self._stop = threading.Event()
-        self._notify = notify
         self._thread: threading.Thread | None = None
 
     def _emit(self, event: Event) -> None:
-        _put(self.events, event, self._stop, self._notify)
+        _put(self.events, event, self._stop)
 
     def start(self) -> BaseFollower:
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -181,17 +173,13 @@ class FileFollower(BaseFollower):
         line_cap: int = LINE_CAP,
         follow: bool = True,
         header_file: str | os.PathLike[str] | None = None,
-        header_cap: int = DEFAULT_HEADER_CAP,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
     ):
-        super().__init__(queue_size=queue_size, notify=notify)
+        super().__init__()
         self.path = os.fspath(path)
         self.poll = poll
         self.line_cap = line_cap
         self.follow = follow
         self.header_file = os.fspath(header_file) if header_file is not None else None
-        self.header_cap = header_cap
 
     def _run(self) -> None:
         state: dict[str, typing.Any] | None = None
@@ -215,7 +203,7 @@ class FileFollower(BaseFollower):
                         return
                     if self.header_file and not header_sent:
                         header_sent = True
-                        for line in _read_header_lines(self.header_file, self.header_cap):
+                        for line in _read_header_lines(self.header_file):
                             self._emit(HeaderLineEvent(line.decode("utf-8", "replace")))
                     state = _make_state(fd)
                     self._emit(FileEvent(os.path.basename(self.path)))
@@ -251,11 +239,8 @@ class DirFollower(BaseFollower):
         follow: bool = True,
         recursive: bool = False,
         header_file: str | os.PathLike[str] | None = None,
-        header_cap: int = DEFAULT_HEADER_CAP,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
     ):
-        super().__init__(queue_size=queue_size, notify=notify)
+        super().__init__()
         self.directory = os.fspath(directory)
         self.poll = poll
         self.line_cap = line_cap
@@ -263,7 +248,6 @@ class DirFollower(BaseFollower):
         self.follow = follow
         self.recursive = recursive
         self.header_file = os.fspath(header_file) if header_file is not None else None
-        self.header_cap = header_cap
 
     def _run(self) -> None:
         files: dict[str, dict[str, typing.Any]] = {}
@@ -279,7 +263,7 @@ class DirFollower(BaseFollower):
 
         try:
             if self.header_file:
-                for line in _read_header_lines(self.header_file, self.header_cap):
+                for line in _read_header_lines(self.header_file):
                     self._emit(HeaderLineEvent(line.decode("utf-8", "replace")))
             if self.all_files:
                 for name in by_age(self.directory, recursive=self.recursive)[:-1]:
@@ -346,10 +330,8 @@ class StdinFollower(BaseFollower):
         stream: typing.BinaryIO | None = None,
         *,
         line_cap: int = LINE_CAP,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
     ):
-        super().__init__(queue_size=queue_size, notify=notify)
+        super().__init__()
         self.stream = stream if stream is not None else sys.stdin.buffer
         self.line_cap = line_cap
 
@@ -388,14 +370,8 @@ class StdinFollower(BaseFollower):
 class SubprocessFollower(BaseFollower):
     """Read tagged-line events from a subprocess (e.g. a privileged follower)."""
 
-    def __init__(
-        self,
-        argv: typing.Sequence[str],
-        *,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
-    ):
-        super().__init__(queue_size=queue_size, notify=notify)
+    def __init__(self, argv: typing.Sequence[str]):
+        super().__init__()
         self.argv = list(argv)
         self.proc: subprocess.Popen[bytes] | None = None
 

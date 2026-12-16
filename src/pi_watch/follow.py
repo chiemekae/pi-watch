@@ -294,7 +294,7 @@ class DirFollower(BaseFollower):
                     try:
                         st = open_name(newest)
                     except OSError:
-                        newest = None
+                        pass
                     else:
                         current = newest
                         self._emit(FileEvent(newest))
@@ -307,12 +307,9 @@ class DirFollower(BaseFollower):
                         if not st["caught_up"]:
                             st["caught_up"] = True
                             self._emit(CaughtUpEvent())
-                elif not self.follow:
+                if not self.follow:
                     if current is None:
                         self._emit(CaughtUpEvent())
-                    self._emit(EofEvent(0))
-                    return
-                if not self.follow:
                     self._emit(EofEvent(0))
                     return
                 self._stop.wait(self.poll)

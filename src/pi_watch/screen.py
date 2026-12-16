@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import errno
 import fcntl
 import os
 import queue
@@ -134,7 +133,6 @@ def parse_input(buf: bytes, *, flush_bare_esc: bool = False) -> tuple[list[Actio
                         break
                     i = end_idx
                     continue
-                final = buf[end_idx : end_idx + 1]
                 seq = buf[i : end_idx + 1]
                 i = end_idx + 1
                 if seq == b"\x1b[A":
@@ -149,8 +147,6 @@ def parse_input(buf: bytes, *, flush_bare_esc: bool = False) -> tuple[list[Actio
                     actions.append(Action("top"))
                 elif seq in (b"\x1b[F", b"\x1b[4~", b"\x1b[1;5F"):
                     actions.append(Action("bottom"))
-                elif final == b"~":
-                    pass
                 continue
             if nxt == b"O":
                 if i + 2 >= n:
@@ -227,7 +223,7 @@ class ViewportModel:
         self.items: list[Item] = []
         self.rows: list[str] = []
         self._item_starts: list[int] = []
-        self.prompt_ranges: list[tuple[int, int, str]] = []
+        self.prompt_ranges: list[tuple[int, str]] = []
 
         self.follow = True
         self.scroll_top = 0
@@ -253,7 +249,7 @@ class ViewportModel:
         base = self.base_body_height
         if not self._can_pin():
             return False, base, max(0, len(self.rows) - base)
-        p_start, _p_end, _preview = self.prompt_ranges[-1]
+        p_start, _preview = self.prompt_ranges[-1]
         p_vis = p_start + 1
         if self.follow:
             unpinned_top = max(0, len(self.rows) - base)
@@ -285,7 +281,7 @@ class ViewportModel:
         self.rows.extend(new_rows)
         if isinstance(item, PromptItem):
             preview = one_line(clean(item.text))
-            self.prompt_ranges.append((start, len(self.rows), preview))
+            self.prompt_ranges.append((start, preview))
         return len(new_rows)
 
     def _dropped_marker_row(self) -> str:
@@ -296,7 +292,6 @@ class ViewportModel:
         if len(self.items) < self.max_items + self._trim_batch:
             return
         drop_count = len(self.items) - self.max_items
-        had_marker = self.dropped_items > 0
         old_cut_row = self._item_starts[drop_count]
         del self.items[:drop_count]
         self.dropped_items += drop_count
@@ -309,14 +304,13 @@ class ViewportModel:
         del self._item_starts[:drop_count]
         self._item_starts = [s - row_shift for s in self._item_starts]
         self.prompt_ranges = [
-            (p_start - row_shift, p_end - row_shift, preview)
-            for p_start, p_end, preview in self.prompt_ranges
+            (p_start - row_shift, preview)
+            for p_start, preview in self.prompt_ranges
             if p_start >= old_cut_row
         ]
 
         if not self.follow:
             self.scroll_top = max(0, self.scroll_top - row_shift)
-        _ = had_marker
 
     def append(self, item: Item) -> None:
         """Append one logical item to the transcript buffer."""
@@ -417,7 +411,7 @@ class ViewportModel:
     def jump_to_latest_prompt(self) -> None:
         if not self.prompt_ranges:
             return
-        p_start, _p_end, _preview = self.prompt_ranges[-1]
+        p_start, _preview = self.prompt_ranges[-1]
         p_vis = p_start + 1
         unpinned_max = max(0, len(self.rows) - self.base_body_height)
         self.scroll_top = max(0, min(p_vis, unpinned_max))
@@ -473,7 +467,7 @@ class ViewportModel:
             self.jump_to_bottom()
 
     def _pinned_bar(self) -> str:
-        _, _, preview = self.prompt_ranges[-1]
+        _, preview = self.prompt_ranges[-1]
         bar_w = min(self.width, self.content_width)
         hint = " ↑" if bar_w >= 24 else ""
         prefix = "❯ "
@@ -723,9 +717,7 @@ class FullscreenView:
                     readable, _, _ = select.select([tty_fd, self._wake_r], [], [], timeout)
                 except InterruptedError:
                     continue
-                except OSError as err:
-                    if err.errno == errno.EINTR:
-                        continue
+                except OSError:
                     break
 
                 dirty = False

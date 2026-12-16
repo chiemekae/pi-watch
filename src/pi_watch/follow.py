@@ -90,7 +90,7 @@ Event = typing.Union[
 
 
 def standalone_source() -> str:
-    """Return the slim stdlib-only tailer source (~3.6 KB) for `python3 -I -c`."""
+    """Return the slim stdlib-only tailer source (under 5 KB) for `python3 -I -c`."""
     return pathlib.Path(_tail.__file__).read_text(encoding="utf-8")
 
 

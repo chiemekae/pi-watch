@@ -75,6 +75,11 @@ class CleanTests(unittest.TestCase):
         self.assertTrue(clipped.endswith(s.RESET))
         self.assertTrue(only_own_codes(clipped))
 
+    def test_clip_ansi_strips_non_sgr_escapes_defense_in_depth(self) -> None:
+        out = s.clip_ansi("ok\x1b]0;title\x07\x1b[2Jend", 20)
+        self.assertEqual(plain(out), "okend")
+        self.assertNotIn("\x1b", plain(out))
+
 
 if __name__ == "__main__":
     unittest.main()

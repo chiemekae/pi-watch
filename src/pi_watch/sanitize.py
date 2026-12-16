@@ -147,7 +147,7 @@ def clip_ansi(line: str, max_cols: int) -> str:
     """Clip an already-styled SGR line to at most `max_cols` visible columns.
 
     Preserves SGR escapes (zero display width) and ensures RESET is appended if
-    any SGR escape was emitted or the line was truncated.
+    any SGR escape was emitted.
     """
     if max_cols <= 0:
         return ""

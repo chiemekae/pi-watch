@@ -177,11 +177,6 @@ class ViewportModelTests(unittest.TestCase):
         m.relayout(width=60, height=14)
         self.assertIn("older items dropped", plain(m.rows[0]))
 
-    def test_clip_ansi_strips_non_sgr_escapes_defense_in_depth(self) -> None:
-        out = s.clip_ansi("ok\x1b]0;title\x07\x1b[2Jend", 20)
-        self.assertEqual(plain(out), "okend")
-        self.assertNotIn("\x1b", plain(out))
-
     def test_toggle_pinned_prompt_hides_and_restores_bar(self) -> None:
         m = self.make_populated_model()
         self.assertTrue(m.show_pinned)

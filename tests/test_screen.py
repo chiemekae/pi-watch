@@ -317,6 +317,22 @@ class CliPlainTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("refusing symlink", done.stderr)
 
+    def test_cli_sanitizes_symlink_filename_on_stderr(self) -> None:
+        import tempfile
+        from pi_watch import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evil = pathlib.Path(tmp) / "evil\x1b]0;pwned\x07.jsonl"
+            os.symlink(FIXTURE, evil)
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                code = cli.main(["--plain", str(evil)])
+            self.assertEqual(code, 1)
+            msg = err.getvalue()
+            self.assertIn("refusing symlink", msg)
+            self.assertNotIn("\x1b", msg)
+            self.assertNotIn("\x07", msg)
+
     def test_cli_default_path_scans_subfolders_or_reports_empty(self) -> None:
         import os, tempfile
         from unittest import mock

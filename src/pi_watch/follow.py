@@ -22,6 +22,7 @@ from ._tail import (
     read_header_lines as _read_header_lines,
     safe_name,
 )
+from .sanitize import clean
 
 LINE_CAP = 4 * 1024 * 1024
 DEFAULT_POLL = 0.5
@@ -102,8 +103,8 @@ def read_preface_lines(path: str | os.PathLike[str], cap: int = DEFAULT_HEADER_C
 
 def describe_open_error(path: str, err: OSError) -> str:
     if err.errno == errno.ELOOP:
-        return f"refusing symlink: {path}"
-    return f"cannot open {path}: {err}"
+        return clean(f"refusing symlink: {path}")
+    return clean(f"cannot open {path}: {err}")
 
 
 def _put(q: queue.Queue[Event], item: Event, stop: threading.Event) -> None:

@@ -41,11 +41,7 @@ def by_age(directory: str, recursive: bool = False) -> list[str]:
                             rel = os.path.join(prefix, entry.name) if prefix else entry.name
                             found.append((entry.stat(follow_symlinks=False).st_mtime_ns, rel))
                     elif not prefix and entry.is_dir(follow_symlinks=False):
-                        try:
-                            entry.name.encode("utf-8", "strict")
-                        except UnicodeEncodeError:
-                            continue
-                        if not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in entry.name):
+                        if safe_name(entry.name + ".jsonl"):
                             scan(entry.path, entry.name)
         except OSError:
             pass

@@ -119,7 +119,7 @@ def wrap(text: str, width: int) -> list[str]:
     rows: list[str] = []
     for line in text.split("\n"):
         row = ""
-        for token in re.findall(r" *\S+", line.expandtabs(4)):
+        for token in re.findall(r" *[^ ]+", line.expandtabs(4)):
             if row and cells(row) + cells(token) > width:
                 rows.append(row)
                 row, token = "", token.lstrip(" ")

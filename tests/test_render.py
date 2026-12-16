@@ -208,6 +208,10 @@ class RenderTests(unittest.TestCase):
         for row in wide_rows[1:]:
             self.assertEqual(s.cells(plain(row)), 80)
 
+    def test_wrap_preserves_nbsp_and_unicode_spaces(self) -> None:
+        out = plain(r.render_item(r.TextItem("10\u00a0MB free"), 60))
+        self.assertIn("10\u00a0MB", out)
+
 
 if __name__ == "__main__":
     unittest.main()

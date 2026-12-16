@@ -74,11 +74,6 @@ class HeaderLineEvent(typing.NamedTuple):
     text: str
 
 
-class BannerEvent(typing.NamedTuple):
-    text: str
-    style: str = "dim"
-
-
 class ErrorLineEvent(typing.NamedTuple):
     raw: bytes
 
@@ -93,7 +88,6 @@ Event = typing.Union[
     SkipEvent,
     CaughtUpEvent,
     HeaderLineEvent,
-    BannerEvent,
     ErrorLineEvent,
     EofEvent,
 ]

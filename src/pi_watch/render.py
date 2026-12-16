@@ -172,10 +172,6 @@ def render_call_fields(name: str, summary: str, width: int) -> str:
     return f"{head}({clipped})"
 
 
-def render_call(part: dict[str, Any], width: int) -> str:
-    return render_call_fields(text_of(part, "name"), tool_summary(part.get("arguments")), width)
-
-
 def render_result(text: str, is_error: bool, width: int) -> str:
     cleaned = clean(text[:CLEAN_CAP])
     lines = cleaned.rstrip().split("\n") if cleaned.strip() else ["(no output)"]
@@ -215,14 +211,14 @@ def render_item(item: Item, width: int) -> str:
     return ""
 
 
-def render_rows(item: Item, width: int, *, wrap_plain: bool = True) -> list[str]:
+def render_rows(item: Item, width: int) -> list[str]:
     """Render a logical item to individual terminal rows bounded to `width` columns."""
-    if wrap_plain and isinstance(item, BannerItem):
+    if isinstance(item, BannerItem):
         wrapped = wrap(clean(item.text), width)
         return [
             f"{item.style}{row}{RESET}" if item.style and row else row for row in wrapped
         ]
-    if wrap_plain and isinstance(item, PlainLineItem):
+    if isinstance(item, PlainLineItem):
         return wrap(clean(item.text), width)
     return render_item(item, width).split("\n")
 

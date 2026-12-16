@@ -281,7 +281,7 @@ class ViewportModel:
         self._item_starts.append(start)
         if isinstance(item, ThinkingItem) and not self.show_thinking:
             return 0
-        new_rows = render_rows(item, self.content_width, wrap_plain=True)
+        new_rows = render_rows(item, self.content_width)
         self.rows.extend(new_rows)
         if isinstance(item, PromptItem):
             preview = one_line(clean(item.text))

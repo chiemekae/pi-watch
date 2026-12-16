@@ -228,6 +228,13 @@ class FullscreenViewTests(unittest.TestCase):
                 view.run()
         self.assertTrue(out.getvalue().endswith(restore))
 
+    def test_request_quit_before_run_returns_requested_code(self) -> None:
+        r_fd, _w_fd = self._pipe()
+        out = io.StringIO()
+        view = sc.FullscreenView(stdout=out, stdin_fd=r_fd)
+        view.request_quit(42)
+        self.assertEqual(view.run(), 42)
+
 
 class PlainViewTests(unittest.TestCase):
     def test_backlog_keeps_last_20_items_and_notes_earlier(self) -> None:

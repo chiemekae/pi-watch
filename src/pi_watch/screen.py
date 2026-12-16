@@ -10,6 +10,7 @@ Structured in three layers:
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
 import dataclasses
 import fcntl
@@ -335,16 +336,7 @@ class ViewportModel:
 
     def _anchor_item_index(self) -> int:
         """Find the item index corresponding to the current scroll_top."""
-        if not self._item_starts:
-            return 0
-        lo, hi = 0, len(self._item_starts) - 1
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if self._item_starts[mid] <= self.scroll_top:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo
+        return max(0, bisect.bisect_right(self._item_starts, self.scroll_top) - 1)
 
     def relayout(self, width: int | None = None, height: int | None = None) -> None:
         """Re-render all logical items for the current (or new) dimensions and settings."""

@@ -263,6 +263,31 @@ class InProcessFollowerTests(unittest.TestCase):
             ],
         )
 
+    def test_dir_follower_all_files_closes_replayed_fds(self) -> None:
+        sdir = self.root / "sessions"
+        sdir.mkdir()
+        for i in range(40):
+            p = sdir / f"s{i:02d}.jsonl"
+            p.write_bytes(f'{{"n": {i}}}\n'.encode("utf-8"))
+            os.utime(p, (1000 + i, 1000 + i))
+
+        before_fds = len(os.listdir("/dev/fd"))
+        follower = f.DirFollower(sdir, poll=0.02, all_files=True).start()
+        self.addCleanup(follower.stop)
+        got = collect_until(follower.events, lambda e: isinstance(e, f.CaughtUpEvent))
+        after_fds = len(os.listdir("/dev/fd"))
+        lines = [e for e in got if isinstance(e, f.LineEvent)]
+        self.assertEqual(len(lines), 40)
+        self.assertLessEqual(after_fds - before_fds, 2, f"fds grew from {before_fds} to {after_fds}")
+
+        s0 = sdir / "s00.jsonl"
+        with open(s0, "ab") as handle:
+            handle.write(b'{"n": 999}\n')
+        os.utime(s0, (5000, 5000))
+        got2 = collect_until(follower.events, lambda e: isinstance(e, f.CaughtUpEvent))
+        self.assertEqual(got2, [f.FileEvent("s00.jsonl"), f.LineEvent(b'{"n": 999}'), f.CaughtUpEvent()])
+        self.assertLessEqual(len(os.listdir("/dev/fd")) - before_fds, 2)
+
     def test_stdin_follower_reads_lines_and_skips_oversized(self) -> None:
         buf = io.BytesIO(b'{"a": 1}\n' + b"x" * 200 + b'\n{"a": 2}\n')
         follower = f.StdinFollower(buf, line_cap=50).start()

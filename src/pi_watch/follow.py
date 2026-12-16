@@ -248,8 +248,10 @@ class DirFollower(BaseFollower):
         self.header_file = os.fspath(header_file) if header_file is not None else None
 
     def _run(self) -> None:
-        files: dict[str, dict[str, typing.Any]] = {}
+        offsets: dict[str, int] = {}
+        caught_up: set[str] = set()
         current: str | None = None
+        current_state: dict[str, typing.Any] | None = None
 
         def on_line(line: bytes) -> None:
             self._emit(LineEvent(line))
@@ -258,12 +260,16 @@ class DirFollower(BaseFollower):
             self._emit(SkipEvent(size))
 
         def open_name(name: str) -> dict[str, typing.Any]:
-            if name not in files:
-                fd = _open_regular(os.path.join(self.directory, name))
-                files[name] = _make_state(fd)
-            else:
-                files[name].update(at=files[name]["done"], buf=b"", skip=None)
-            return files[name]
+            fd = _open_regular(os.path.join(self.directory, name))
+            st = _make_state(fd)
+            done = offsets.get(name, 0)
+            st["at"] = st["done"] = done
+            return st
+
+        def close_state(name: str, st: dict[str, typing.Any]) -> None:
+            offsets[name] = st["done"]
+            with contextlib.suppress(OSError):
+                os.close(st["fd"])
 
         try:
             if self.header_file:
@@ -277,11 +283,14 @@ class DirFollower(BaseFollower):
                         st = open_name(name)
                     except OSError:
                         continue
-                    self._emit(FileEvent(name))
-                    _drain(st, self.line_cap, on_line, on_skip)
+                    try:
+                        self._emit(FileEvent(name))
+                        _drain(st, self.line_cap, on_line, on_skip)
+                    finally:
+                        close_state(name, st)
             while not self._stop.is_set():
-                if current is not None:
-                    _drain(files[current], self.line_cap, on_line, on_skip)
+                if current_state is not None:
+                    _drain(current_state, self.line_cap, on_line, on_skip)
                 names = by_age(self.directory, recursive=self.recursive)
                 newest = names[-1] if names else None
                 if newest and newest != current:
@@ -290,11 +299,14 @@ class DirFollower(BaseFollower):
                     except OSError:
                         pass
                     else:
+                        if current is not None and current_state is not None:
+                            close_state(current, current_state)
                         current = newest
+                        current_state = st
                         self._emit(FileEvent(newest))
                         _drain(st, self.line_cap, on_line, on_skip)
-                        if not st["caught_up"]:
-                            st["caught_up"] = True
+                        if newest not in caught_up:
+                            caught_up.add(newest)
                             self._emit(CaughtUpEvent())
                 if not self.follow:
                     if current is None:
@@ -303,9 +315,8 @@ class DirFollower(BaseFollower):
                     return
                 self._stop.wait(self.poll)
         finally:
-            for st in files.values():
-                with contextlib.suppress(OSError):
-                    os.close(st["fd"])
+            if current is not None and current_state is not None:
+                close_state(current, current_state)
 
 
 class StdinFollower(BaseFollower):

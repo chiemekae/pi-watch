@@ -81,7 +81,7 @@ When given a directory, `pi-watch` follows the newest `*.jsonl` file and switche
 | `--thinking` | Show model thinking blocks at startup; press `t` in fullscreen to toggle |
 | `--from-start` | In `--plain` mode, print every item instead of the last 20; fullscreen always loads the full buffer |
 | `--all` | When watching a directory, replay older `*.jsonl` files oldest first before following the newest |
-| `--no-follow` | Exit after reading to the end of the file |
+| `--no-follow` | Stop at the end of the file; `--plain` exits, fullscreen stays open until `q` |
 | `--plain` | Write append-only output to stdout; enabled by default when stdout is not a TTY |
 | `--fullscreen` | Open the fullscreen interface; enabled by default when stdin and stdout are TTYs |
 | `--no-pinned-prompt` | Hide the 1-line pinned latest prompt bar in fullscreen mode |

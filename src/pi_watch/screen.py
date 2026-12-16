@@ -471,37 +471,32 @@ class ViewportModel:
         return f"{PROMPT_BG}{body}{' ' * pad}{RESET}"
 
     def _footer_bar(self, body_height: int) -> str:
-        total = len(self.rows)
         if not self.follow:
             if self.unread_lines > 0:
                 noun = "line" if self.unread_lines == 1 else "lines"
                 left = f" ↓ Jump to bottom · {self.unread_lines} new {noun}"
             else:
                 left = " ↓ Jump to bottom"
+            total = len(self.rows)
             shown_end = min(total, self.scroll_top + body_height)
             right = f"End/G · {shown_end}/{total} " if self.width >= 48 else "End/G "
-            if cells(left) + cells(right) + 1 <= self.width:
-                pad = self.width - cells(left) - cells(right)
-                line = f"{left}{' ' * pad}{right}"
-            else:
-                line = cut(left, self.width)
-                line += " " * max(0, self.width - cells(line))
-            return f"{JUMP_BAR_BG}{BOLD}{line}{RESET}"
-
-        state = "finished" if self.ended else "live"
-        left_parts = [state]
-        if self.status_text:
-            left_parts.append(self.status_text)
-        left = " " + " · ".join(left_parts)
-        think_tag = " · thinking:on" if self.show_thinking else ""
-        right = f"↑↓/wheel scroll · t thinking · q quit{think_tag} "
+            style = f"{JUMP_BAR_BG}{BOLD}"
+        else:
+            state = "finished" if self.ended else "live"
+            left_parts = [state]
+            if self.status_text:
+                left_parts.append(self.status_text)
+            left = " " + " · ".join(left_parts)
+            think_tag = " · thinking:on" if self.show_thinking else ""
+            right = f"↑↓/wheel scroll · t thinking · q quit{think_tag} "
+            style = f"{FOOTER_BG}{DIM}"
         if cells(left) + cells(right) + 1 <= self.width:
             pad = self.width - cells(left) - cells(right)
             line = f"{left}{' ' * pad}{right}"
         else:
             line = cut(left, self.width)
             line += " " * max(0, self.width - cells(line))
-        return f"{FOOTER_BG}{DIM}{line}{RESET}"
+        return f"{style}{line}{RESET}"
 
     def screen_lines(self) -> list[str]:
         """Return the exact list of `self.height` rendered terminal lines."""

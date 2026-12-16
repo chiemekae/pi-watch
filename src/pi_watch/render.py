@@ -284,19 +284,13 @@ class Transcript:
             if kind == "message" and isinstance(entry.get("message"), dict):
                 return self._message(entry["message"])
             if kind == "model_change":
-                return [
-                    BannerItem(
-                        f"model: {entry.get('provider', '?')}/{entry.get('modelId', '?')}",
-                        DIM,
-                    )
-                ]
+                text = one_line(
+                    clean(f"model: {str(entry.get('provider', '?'))[:200]}/{str(entry.get('modelId', '?'))[:200]}")
+                )[:200]
+                return [BannerItem(text, DIM)]
             if kind == "thinking_level_change":
-                return [
-                    BannerItem(
-                        f"thinking level: {entry.get('thinkingLevel', '?')}",
-                        DIM,
-                    )
-                ]
+                text = one_line(clean(f"thinking level: {str(entry.get('thinkingLevel', '?'))[:200]}"))[:200]
+                return [BannerItem(text, DIM)]
         except (AttributeError, TypeError, KeyError, ValueError):
             return []
         return []

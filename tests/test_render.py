@@ -212,6 +212,24 @@ class RenderTests(unittest.TestCase):
         out = plain(r.render_item(r.TextItem("10\u00a0MB free"), 60))
         self.assertIn("10\u00a0MB", out)
 
+    def test_model_and_thinking_change_banners_are_single_line_and_capped(self) -> None:
+        transcript = r.Transcript()
+        line = json.dumps({"type": "model_change", "provider": "a\nb", "modelId": "m" * (1024 * 1024)})
+        [item] = transcript.feed_items(line)
+        self.assertIsInstance(item, r.BannerItem)
+        self.assertLessEqual(len(r.render_rows(item, 100)), 3)
+        self.assertEqual(len(r.render_rows(item, 200)), 1)
+        self.assertNotIn("\n", item.text)
+        self.assertLessEqual(len(item.text), 200)
+        self.assertTrue(item.text.startswith("model: a b/"))
+
+        tline = json.dumps({"type": "thinking_level_change", "thinkingLevel": "hi\ngh" + "x" * 1000})
+        [titem] = transcript.feed_items(tline)
+        self.assertIsInstance(titem, r.BannerItem)
+        self.assertNotIn("\n", titem.text)
+        self.assertLessEqual(len(titem.text), 200)
+        self.assertEqual(len(r.render_rows(titem, 200)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

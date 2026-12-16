@@ -419,12 +419,8 @@ class ViewportModel:
 
     def toggle_pinned_prompt(self) -> None:
         self.pinned_prompt_enabled = not self.pinned_prompt_enabled
-        if self.follow:
-            _, _, max_scroll = self._layout_metrics()
-            self.scroll_top = max_scroll
-        else:
-            _, _, max_scroll = self._layout_metrics()
-            self.scroll_top = min(self.scroll_top, max_scroll)
+        if self.follow or self.scroll_top >= self.max_scroll:
+            self.jump_to_bottom()
 
     def handle_action(self, action: Action) -> str | None:
         """Apply one parsed Action. Returns 'quit' or 'interrupt' if the view should exit."""

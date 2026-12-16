@@ -189,6 +189,16 @@ class ViewportModelTests(unittest.TestCase):
         m.handle_action(sc.Action("toggle_pinned"))
         self.assertTrue(m.show_pinned)
 
+    def test_hiding_pinned_prompt_one_row_above_bottom_resumes_follow(self) -> None:
+        m = self.make_populated_model()
+        self.assertTrue(m.show_pinned)
+        m.scroll_by(-1)
+        self.assertFalse(m.follow)
+        m.handle_action(sc.Action("toggle_pinned"))
+        self.assertTrue(m.follow)
+        footer = plain(m.screen_lines()[-1])
+        self.assertNotIn("Jump to bottom", footer)
+
 
 class FullscreenViewTests(unittest.TestCase):
     def _pipe(self) -> tuple[int, int]:

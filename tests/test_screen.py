@@ -1,12 +1,16 @@
 """Tests for fullscreen ViewportModel, mouse/key input parsing, and CLI plain mode."""
 from __future__ import annotations
 
+import io
+import os
 import pathlib
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from _helpers import SRC_ENV, plain
+from pi_watch import plain as pl
 from pi_watch import render as r
 from pi_watch import sanitize as s
 from pi_watch import screen as sc
@@ -184,6 +188,52 @@ class ViewportModelTests(unittest.TestCase):
         self.assertFalse(m.show_pinned)
         m.handle_action(sc.Action("toggle_pinned"))
         self.assertTrue(m.show_pinned)
+
+
+class FullscreenViewTests(unittest.TestCase):
+    def _pipe(self) -> tuple[int, int]:
+        r_fd, w_fd = os.pipe()
+        self.addCleanup(lambda: os.close(r_fd))
+        self.addCleanup(lambda: os.close(w_fd))
+        return r_fd, w_fd
+
+    def test_restores_terminal_on_quit_and_ctrl_c(self) -> None:
+        restore = sc.MOUSE_OFF + sc.CURSOR_SHOW + sc.ALT_SCREEN_OFF
+        for key, expected_rc in ((b"q", 0), (b"\x03", 130)):
+            with self.subTest(key=key):
+                r_fd, w_fd = self._pipe()
+                out = io.StringIO()
+                view = sc.FullscreenView(stdout=out, stdin_fd=r_fd)
+                os.write(w_fd, key)
+                self.assertEqual(view.run(), expected_rc)
+                self.assertTrue(out.getvalue().endswith(restore))
+
+    def test_restores_terminal_on_render_frame_exception(self) -> None:
+        restore = sc.MOUSE_OFF + sc.CURSOR_SHOW + sc.ALT_SCREEN_OFF
+        r_fd, _w_fd = self._pipe()
+        out = io.StringIO()
+        view = sc.FullscreenView(stdout=out, stdin_fd=r_fd)
+        with mock.patch.object(view.model, "render_frame", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                view.run()
+        self.assertTrue(out.getvalue().endswith(restore))
+
+
+class PlainViewTests(unittest.TestCase):
+    def test_backlog_keeps_last_20_items_and_notes_earlier(self) -> None:
+        emitted: list[str] = []
+        view = pl.PlainView(emitted.append, from_start=False, width_fn=lambda: 60)
+        view.reset_backlog()
+        for i in range(25):
+            view.emit_item(r.TextItem(f"item {i}"))
+        self.assertEqual(emitted, [])
+        view.flush_backlog()
+        self.assertEqual(len(emitted), 21)
+        self.assertEqual(plain(emitted[0]), "(… 5 earlier items)")
+        rendered = [plain(x) for x in emitted[1:]]
+        self.assertIn("item 5", rendered[0])
+        self.assertIn("item 24", rendered[-1])
+        self.assertTrue(all("item 4\n" not in x and not x.endswith("item 4") for x in rendered))
 
 
 class CliPlainTests(unittest.TestCase):

@@ -266,7 +266,6 @@ def main(argv: list[str] | None = None) -> int:
             code = view.run(stop=stop)
         finally:
             stop.set()
-            follower.stop()
             worker.join(timeout=2.0)
         return code
 
@@ -290,11 +289,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except KeyboardInterrupt:
         stop.set()
-        follower.stop()
         return 130
     except BrokenPipeError:
         stop.set()
-        follower.stop()
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
 

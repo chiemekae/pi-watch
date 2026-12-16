@@ -6,6 +6,7 @@ import errno
 import os
 import pathlib
 import queue
+import select
 import subprocess
 import sys
 import threading
@@ -320,33 +321,58 @@ class StdinFollower(BaseFollower):
         self.line_cap = line_cap
 
     def _run(self) -> None:
+        fd: int | None
+        try:
+            fd = self.stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+
+        buf = b""
+        skip: int | None = None
+        eof = False
         try:
             while not self._stop.is_set():
-                raw = self.stream.readline(self.line_cap + 2)
-                if not raw:
-                    break
-                if raw.endswith(b"\n"):
-                    line = raw[:-1]
-                    if len(line) > self.line_cap:
-                        self._emit(SkipEvent(len(line)))
-                    else:
-                        self._emit(LineEvent(line))
+                if fd is not None:
+                    try:
+                        readable, _, _ = select.select([fd], [], [], 0.2)
+                        if not readable:
+                            continue
+                        chunk = os.read(fd, 65536)
+                    except InterruptedError:
+                        continue
                 else:
-                    if len(raw) <= self.line_cap:
-                        self._emit(LineEvent(raw))
+                    chunk = self.stream.read(65536)
+                if not chunk:
+                    eof = True
+                    break
+                while chunk:
+                    end = chunk.find(b"\n")
+                    if skip is not None:
+                        if end < 0:
+                            skip += len(chunk)
+                            break
+                        self._emit(SkipEvent(skip + end))
+                        skip = None
+                    elif end < 0:
+                        buf += chunk
+                        if len(buf) > self.line_cap:
+                            skip, buf = len(buf), b""
                         break
-                    total = len(raw)
-                    while not self._stop.is_set():
-                        more = self.stream.readline(1 << 20)
-                        if not more:
-                            break
-                        if more.endswith(b"\n"):
-                            total += len(more) - 1
-                            break
-                        total += len(more)
-                    self._emit(SkipEvent(total))
+                    else:
+                        line = buf + chunk[:end]
+                        buf = b""
+                        if len(line) > self.line_cap:
+                            self._emit(SkipEvent(len(line)))
+                        else:
+                            self._emit(LineEvent(line))
+                    chunk = chunk[end + 1 :]
         except (OSError, ValueError):
             pass
+        if eof:
+            if skip is not None:
+                self._emit(SkipEvent(skip))
+            elif buf:
+                self._emit(LineEvent(buf))
         self._emit(CaughtUpEvent())
         self._emit(EofEvent(0))
 

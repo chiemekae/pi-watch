@@ -268,6 +268,40 @@ class CliPlainTests(unittest.TestCase):
         self.assertIn("✻ First check the files in the repository", out)
         self.assertIn("All 4 tests passed.", out)
 
+    def test_cli_live_stdin_pipe_exits_cleanly_on_sigterm(self) -> None:
+        import signal
+        import time
+
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "pi_watch.cli", "--plain", "--from-start", "-"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=SRC_ENV,
+        )
+        try:
+            assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+            proc.stdin.write(b'{"type":"model_change","provider":"acme","modelId":"m1"}\n')
+            proc.stdin.flush()
+            first = proc.stdout.readline()
+            self.assertIn("model: acme/m1", plain(first.decode("utf-8", "replace")))
+
+            t0 = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=5.0)
+            elapsed = time.monotonic() - t0
+            stderr = proc.stderr.read().decode("utf-8", "replace")
+            self.assertEqual(rc, 0, f"rc={rc}, elapsed={elapsed:.2f}s, stderr={stderr!r}")
+            self.assertLess(elapsed, 1.5, f"shutdown took {elapsed:.2f}s")
+            self.assertNotIn("Fatal Python error", stderr)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+
     def test_cli_refuses_symlink_in_follow_mode_immediately(self) -> None:
         import os, tempfile
         with tempfile.TemporaryDirectory() as tmp:

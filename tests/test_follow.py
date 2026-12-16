@@ -250,6 +250,19 @@ class InProcessFollowerTests(unittest.TestCase):
             ],
         )
 
+        c = sdir / "c.jsonl"
+        c.write_bytes(b'{"s": "c"}\n')
+        os.utime(c, (3000, 3000))
+        got2 = collect_until(follower.events, lambda e: isinstance(e, f.CaughtUpEvent))
+        self.assertEqual(
+            got2,
+            [
+                f.FileEvent("c.jsonl"),
+                f.LineEvent(b'{"s": "c"}'),
+                f.CaughtUpEvent(),
+            ],
+        )
+
     def test_stdin_follower_reads_lines_and_skips_oversized(self) -> None:
         buf = io.BytesIO(b'{"a": 1}\n' + b"x" * 200 + b'\n{"a": 2}\n')
         follower = f.StdinFollower(buf, line_cap=50).start()

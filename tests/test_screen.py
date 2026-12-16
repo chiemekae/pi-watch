@@ -2,21 +2,16 @@
 from __future__ import annotations
 
 import pathlib
-import re
 import subprocess
 import sys
 import unittest
 
+from _helpers import SRC_ENV, plain
 from pi_watch import render as r
 from pi_watch import sanitize as s
 from pi_watch import screen as sc
 
-OWN_CODES = re.compile(r"\x1b\[[0-9;]*m")
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "sample_session.jsonl"
-
-
-def plain(text: str) -> str:
-    return OWN_CODES.sub("", text)
 
 
 class InputParserTests(unittest.TestCase):
@@ -198,12 +193,11 @@ class ViewportModelTests(unittest.TestCase):
 
 class CliPlainTests(unittest.TestCase):
     def test_cli_plain_no_follow_on_fixture(self) -> None:
-        env = {"PYTHONPATH": str(pathlib.Path(__file__).resolve().parent.parent / "src")}
         done = subprocess.run(
             [sys.executable, "-m", "pi_watch.cli", "--plain", "--from-start", "--no-follow", str(FIXTURE)],
             capture_output=True,
             text=True,
-            env=env,
+            env=SRC_ENV,
             timeout=10,
             check=True,
         )
@@ -216,13 +210,12 @@ class CliPlainTests(unittest.TestCase):
         self.assertNotIn("First check the files", out)
 
     def test_cli_stdin_with_thinking(self) -> None:
-        env = {"PYTHONPATH": str(pathlib.Path(__file__).resolve().parent.parent / "src")}
         done = subprocess.run(
             [sys.executable, "-m", "pi_watch.cli", "--plain", "--from-start", "--thinking", "-"],
             input=FIXTURE.read_text(encoding="utf-8"),
             capture_output=True,
             text=True,
-            env=env,
+            env=SRC_ENV,
             timeout=10,
             check=True,
         )
@@ -235,12 +228,11 @@ class CliPlainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             link = pathlib.Path(tmp) / "link.jsonl"
             os.symlink(FIXTURE, link)
-            env = {"PYTHONPATH": str(pathlib.Path(__file__).resolve().parent.parent / "src")}
             done = subprocess.run(
                 [sys.executable, "-m", "pi_watch.cli", "--plain", str(link)],
                 capture_output=True,
                 text=True,
-                env=env,
+                env=SRC_ENV,
                 timeout=5,
             )
             self.assertEqual(done.returncode, 1)

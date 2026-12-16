@@ -3,25 +3,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import unittest
 from unittest import mock
 
+from _helpers import only_own_codes, plain
 from pi_watch import render as r
 from pi_watch import sanitize as s
 
-OWN_CODES = re.compile(r"\x1b\[[0-9;]*m")
 WIDTH = 60
-
-
-def plain(text: str) -> str:
-    return OWN_CODES.sub("", text)
-
-
-def only_own_codes(text: str) -> bool:
-    return "\x1b" not in plain(text) and not any(
-        0x80 <= ord(c) <= 0x9F or c in "\r\x07\x08\x7f" for c in text
-    )
 
 
 def entry(role: str, content: object, **extra: object) -> str:

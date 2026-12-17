@@ -120,7 +120,7 @@ def _main(argv):
                 try:
                     st = open_name(name)
                 except OSError:
-                    name = None
+                    pass
                 else:
                     current = name
                     emit(b"F", name.encode("utf-8"))

@@ -82,7 +82,6 @@ def _pump_events(
     # In fullscreen mode, keep thinking items in the model so 't' toggles them live.
     transcript = Transcript(thinking=True if is_fullscreen else thinking)
     view.reset_backlog()
-    caught_up = False
     current_file = ""
     exit_code = 0
 
@@ -99,8 +98,6 @@ def _pump_events(
                     view.emit_items(held)
                 if current_file and event.name != current_file:
                     view.emit_item(BannerItem(f"── session {event.name} ──", DIM))
-                elif not current_file and caught_up:
-                    view.emit_item(BannerItem(f"── session {event.name} ──", DIM))
                 current_file = event.name
                 view.set_status(event.name, ended=False)
             elif isinstance(event, HeaderLineEvent):
@@ -112,7 +109,6 @@ def _pump_events(
             elif isinstance(event, SkipEvent):
                 view.emit_item(BannerItem(f"(skipped {event.size}-byte line)", DIM))
             elif isinstance(event, CaughtUpEvent):
-                caught_up = True
                 view.flush_backlog()
             elif isinstance(event, ErrorLineEvent):
                 msg = event.raw.decode("utf-8", "replace").strip()
@@ -270,7 +266,6 @@ def main(argv: list[str] | None = None) -> int:
             code = view.run(stop=stop)
         finally:
             stop.set()
-            follower.stop()
             worker.join(timeout=2.0)
         return code
 
@@ -294,11 +289,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except KeyboardInterrupt:
         stop.set()
-        follower.stop()
         return 130
     except BrokenPipeError:
         stop.set()
-        follower.stop()
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
 

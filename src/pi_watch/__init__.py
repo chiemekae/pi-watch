@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from .follow import (
-    BannerEvent,
     BaseFollower,
     CaughtUpEvent,
     DEFAULT_HEADER_CAP,
@@ -80,7 +79,6 @@ __all__ = [
     "BOLD",
     "BOLD_OFF",
     "Backlog",
-    "BannerEvent",
     "BannerItem",
     "BaseFollower",
     "CLEAN_CAP",

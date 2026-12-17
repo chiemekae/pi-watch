@@ -1,23 +1,11 @@
 """Tests for terminal sanitization, width math, and ANSI clipping."""
 from __future__ import annotations
 
-import re
 import unicodedata
 import unittest
 
+from _helpers import only_own_codes, plain
 from pi_watch import sanitize as s
-
-OWN_CODES = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def plain(text: str) -> str:
-    return OWN_CODES.sub("", text)
-
-
-def only_own_codes(text: str) -> bool:
-    return "\x1b" not in plain(text) and not any(
-        0x80 <= ord(c) <= 0x9F or c in "\r\x07\x08\x7f" for c in text
-    )
 
 
 class CleanTests(unittest.TestCase):
@@ -86,6 +74,11 @@ class CleanTests(unittest.TestCase):
         self.assertLessEqual(s.cells(plain(clipped)), 8)
         self.assertTrue(clipped.endswith(s.RESET))
         self.assertTrue(only_own_codes(clipped))
+
+    def test_clip_ansi_strips_non_sgr_escapes_defense_in_depth(self) -> None:
+        out = s.clip_ansi("ok\x1b]0;title\x07\x1b[2Jend", 20)
+        self.assertEqual(plain(out), "okend")
+        self.assertNotIn("\x1b", plain(out))
 
 
 if __name__ == "__main__":

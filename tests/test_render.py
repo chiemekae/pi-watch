@@ -3,25 +3,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import unittest
 from unittest import mock
 
+from _helpers import only_own_codes, plain
 from pi_watch import render as r
 from pi_watch import sanitize as s
 
-OWN_CODES = re.compile(r"\x1b\[[0-9;]*m")
 WIDTH = 60
-
-
-def plain(text: str) -> str:
-    return OWN_CODES.sub("", text)
-
-
-def only_own_codes(text: str) -> bool:
-    return "\x1b" not in plain(text) and not any(
-        0x80 <= ord(c) <= 0x9F or c in "\r\x07\x08\x7f" for c in text
-    )
 
 
 def entry(role: str, content: object, **extra: object) -> str:
@@ -218,6 +207,28 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(s.cells(plain(row)), 30)
         for row in wide_rows[1:]:
             self.assertEqual(s.cells(plain(row)), 80)
+
+    def test_wrap_preserves_nbsp_and_unicode_spaces(self) -> None:
+        out = plain(r.render_item(r.TextItem("10\u00a0MB free"), 60))
+        self.assertIn("10\u00a0MB", out)
+
+    def test_model_and_thinking_change_banners_are_single_line_and_capped(self) -> None:
+        transcript = r.Transcript()
+        line = json.dumps({"type": "model_change", "provider": "a\nb", "modelId": "m" * (1024 * 1024)})
+        [item] = transcript.feed_items(line)
+        self.assertIsInstance(item, r.BannerItem)
+        self.assertLessEqual(len(r.render_rows(item, 100)), 3)
+        self.assertEqual(len(r.render_rows(item, 200)), 1)
+        self.assertNotIn("\n", item.text)
+        self.assertLessEqual(len(item.text), 200)
+        self.assertTrue(item.text.startswith("model: a b/"))
+
+        tline = json.dumps({"type": "thinking_level_change", "thinkingLevel": "hi\ngh" + "x" * 1000})
+        [titem] = transcript.feed_items(tline)
+        self.assertIsInstance(titem, r.BannerItem)
+        self.assertNotIn("\n", titem.text)
+        self.assertLessEqual(len(titem.text), 200)
+        self.assertEqual(len(r.render_rows(titem, 200)), 1)
 
 
 if __name__ == "__main__":

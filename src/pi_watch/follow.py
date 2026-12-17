@@ -6,6 +6,7 @@ import errno
 import os
 import pathlib
 import queue
+import select
 import subprocess
 import sys
 import threading
@@ -21,6 +22,7 @@ from ._tail import (
     read_header_lines as _read_header_lines,
     safe_name,
 )
+from .sanitize import clean
 
 LINE_CAP = 4 * 1024 * 1024
 DEFAULT_POLL = 0.5
@@ -41,11 +43,7 @@ def by_age(directory: str, recursive: bool = False) -> list[str]:
                             rel = os.path.join(prefix, entry.name) if prefix else entry.name
                             found.append((entry.stat(follow_symlinks=False).st_mtime_ns, rel))
                     elif not prefix and entry.is_dir(follow_symlinks=False):
-                        try:
-                            entry.name.encode("utf-8", "strict")
-                        except UnicodeEncodeError:
-                            continue
-                        if not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in entry.name):
+                        if safe_name(entry.name + ".jsonl"):
                             scan(entry.path, entry.name)
         except OSError:
             pass
@@ -74,11 +72,6 @@ class HeaderLineEvent(typing.NamedTuple):
     text: str
 
 
-class BannerEvent(typing.NamedTuple):
-    text: str
-    style: str = "dim"
-
-
 class ErrorLineEvent(typing.NamedTuple):
     raw: bytes
 
@@ -93,14 +86,13 @@ Event = typing.Union[
     SkipEvent,
     CaughtUpEvent,
     HeaderLineEvent,
-    BannerEvent,
     ErrorLineEvent,
     EofEvent,
 ]
 
 
 def standalone_source() -> str:
-    """Return the slim stdlib-only tailer source (~3.6 KB) for `python3 -I -c`."""
+    """Return the slim stdlib-only tailer source (under 5 KB) for `python3 -I -c`."""
     return pathlib.Path(_tail.__file__).read_text(encoding="utf-8")
 
 
@@ -111,21 +103,14 @@ def read_preface_lines(path: str | os.PathLike[str], cap: int = DEFAULT_HEADER_C
 
 def describe_open_error(path: str, err: OSError) -> str:
     if err.errno == errno.ELOOP:
-        return f"refusing symlink: {path}"
-    return f"cannot open {path}: {err}"
+        return clean(f"refusing symlink: {path}")
+    return clean(f"cannot open {path}: {err}")
 
 
-def _put(
-    q: queue.Queue[Event],
-    item: Event,
-    stop: threading.Event,
-    notify: typing.Callable[[], None] | None,
-) -> None:
+def _put(q: queue.Queue[Event], item: Event, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             q.put(item, timeout=0.2)
-            if notify is not None:
-                notify()
             return
         except queue.Full:
             pass
@@ -145,7 +130,7 @@ def decode_tagged_line(raw: bytes) -> Event | None:
             return SkipEvent(int(payload))
         except ValueError:
             return SkipEvent(0)
-    if tag in (b"P", b"B"):
+    if tag == b"P":
         return HeaderLineEvent(payload.decode("utf-8", "replace"))
     if tag == b"H":
         return None
@@ -153,14 +138,13 @@ def decode_tagged_line(raw: bytes) -> Event | None:
 
 
 class BaseFollower:
-    def __init__(self, queue_size: int = 4096, notify: typing.Callable[[], None] | None = None):
-        self.events: queue.Queue[Event] = queue.Queue(maxsize=queue_size)
+    def __init__(self) -> None:
+        self.events: queue.Queue[Event] = queue.Queue(maxsize=4096)
         self._stop = threading.Event()
-        self._notify = notify
         self._thread: threading.Thread | None = None
 
     def _emit(self, event: Event) -> None:
-        _put(self.events, event, self._stop, self._notify)
+        _put(self.events, event, self._stop)
 
     def start(self) -> BaseFollower:
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -187,17 +171,13 @@ class FileFollower(BaseFollower):
         line_cap: int = LINE_CAP,
         follow: bool = True,
         header_file: str | os.PathLike[str] | None = None,
-        header_cap: int = DEFAULT_HEADER_CAP,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
     ):
-        super().__init__(queue_size=queue_size, notify=notify)
+        super().__init__()
         self.path = os.fspath(path)
         self.poll = poll
         self.line_cap = line_cap
         self.follow = follow
         self.header_file = os.fspath(header_file) if header_file is not None else None
-        self.header_cap = header_cap
 
     def _run(self) -> None:
         state: dict[str, typing.Any] | None = None
@@ -221,7 +201,7 @@ class FileFollower(BaseFollower):
                         return
                     if self.header_file and not header_sent:
                         header_sent = True
-                        for line in _read_header_lines(self.header_file, self.header_cap):
+                        for line in _read_header_lines(self.header_file):
                             self._emit(HeaderLineEvent(line.decode("utf-8", "replace")))
                     state = _make_state(fd)
                     self._emit(FileEvent(os.path.basename(self.path)))
@@ -257,11 +237,8 @@ class DirFollower(BaseFollower):
         follow: bool = True,
         recursive: bool = False,
         header_file: str | os.PathLike[str] | None = None,
-        header_cap: int = DEFAULT_HEADER_CAP,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
     ):
-        super().__init__(queue_size=queue_size, notify=notify)
+        super().__init__()
         self.directory = os.fspath(directory)
         self.poll = poll
         self.line_cap = line_cap
@@ -269,23 +246,34 @@ class DirFollower(BaseFollower):
         self.follow = follow
         self.recursive = recursive
         self.header_file = os.fspath(header_file) if header_file is not None else None
-        self.header_cap = header_cap
 
     def _run(self) -> None:
-        files: dict[str, dict[str, typing.Any]] = {}
+        offsets: dict[str, int] = {}
+        caught_up: set[str] = set()
         current: str | None = None
+        current_state: dict[str, typing.Any] | None = None
+
+        def on_line(line: bytes) -> None:
+            self._emit(LineEvent(line))
+
+        def on_skip(size: int) -> None:
+            self._emit(SkipEvent(size))
 
         def open_name(name: str) -> dict[str, typing.Any]:
-            if name not in files:
-                fd = _open_regular(os.path.join(self.directory, name))
-                files[name] = _make_state(fd)
-            else:
-                files[name].update(at=files[name]["done"], buf=b"", skip=None)
-            return files[name]
+            fd = _open_regular(os.path.join(self.directory, name))
+            st = _make_state(fd)
+            done = offsets.get(name, 0)
+            st["at"] = st["done"] = done
+            return st
+
+        def close_state(name: str, st: dict[str, typing.Any]) -> None:
+            offsets[name] = st["done"]
+            with contextlib.suppress(OSError):
+                os.close(st["fd"])
 
         try:
             if self.header_file:
-                for line in _read_header_lines(self.header_file, self.header_cap):
+                for line in _read_header_lines(self.header_file):
                     self._emit(HeaderLineEvent(line.decode("utf-8", "replace")))
             if self.all_files:
                 for name in by_age(self.directory, recursive=self.recursive)[:-1]:
@@ -295,53 +283,40 @@ class DirFollower(BaseFollower):
                         st = open_name(name)
                     except OSError:
                         continue
-                    self._emit(FileEvent(name))
-                    _drain(
-                        st,
-                        self.line_cap,
-                        lambda line: self._emit(LineEvent(line)),
-                        lambda size: self._emit(SkipEvent(size)),
-                    )
+                    try:
+                        self._emit(FileEvent(name))
+                        _drain(st, self.line_cap, on_line, on_skip)
+                    finally:
+                        close_state(name, st)
             while not self._stop.is_set():
-                if current is not None:
-                    _drain(
-                        files[current],
-                        self.line_cap,
-                        lambda line: self._emit(LineEvent(line)),
-                        lambda size: self._emit(SkipEvent(size)),
-                    )
+                if current_state is not None:
+                    _drain(current_state, self.line_cap, on_line, on_skip)
                 names = by_age(self.directory, recursive=self.recursive)
                 newest = names[-1] if names else None
                 if newest and newest != current:
                     try:
                         st = open_name(newest)
                     except OSError:
-                        newest = None
+                        pass
                     else:
+                        if current is not None and current_state is not None:
+                            close_state(current, current_state)
                         current = newest
+                        current_state = st
                         self._emit(FileEvent(newest))
-                        _drain(
-                            st,
-                            self.line_cap,
-                            lambda line: self._emit(LineEvent(line)),
-                            lambda size: self._emit(SkipEvent(size)),
-                        )
-                        if not st["caught_up"]:
-                            st["caught_up"] = True
+                        _drain(st, self.line_cap, on_line, on_skip)
+                        if newest not in caught_up:
+                            caught_up.add(newest)
                             self._emit(CaughtUpEvent())
-                elif not self.follow:
+                if not self.follow:
                     if current is None:
                         self._emit(CaughtUpEvent())
                     self._emit(EofEvent(0))
                     return
-                if not self.follow:
-                    self._emit(EofEvent(0))
-                    return
                 self._stop.wait(self.poll)
         finally:
-            for st in files.values():
-                with contextlib.suppress(OSError):
-                    os.close(st["fd"])
+            if current is not None and current_state is not None:
+                close_state(current, current_state)
 
 
 class StdinFollower(BaseFollower):
@@ -352,41 +327,64 @@ class StdinFollower(BaseFollower):
         stream: typing.BinaryIO | None = None,
         *,
         line_cap: int = LINE_CAP,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
     ):
-        super().__init__(queue_size=queue_size, notify=notify)
+        super().__init__()
         self.stream = stream if stream is not None else sys.stdin.buffer
         self.line_cap = line_cap
 
     def _run(self) -> None:
+        fd: int | None
+        try:
+            fd = self.stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+
+        buf = b""
+        skip: int | None = None
+        eof = False
         try:
             while not self._stop.is_set():
-                raw = self.stream.readline(self.line_cap + 2)
-                if not raw:
-                    break
-                if raw.endswith(b"\n"):
-                    line = raw[:-1]
-                    if len(line) > self.line_cap:
-                        self._emit(SkipEvent(len(line)))
-                    else:
-                        self._emit(LineEvent(line))
+                if fd is not None:
+                    try:
+                        readable, _, _ = select.select([fd], [], [], 0.2)
+                        if not readable:
+                            continue
+                        chunk = os.read(fd, 65536)
+                    except InterruptedError:
+                        continue
                 else:
-                    if len(raw) <= self.line_cap:
-                        self._emit(LineEvent(raw))
+                    chunk = self.stream.read(65536)
+                if not chunk:
+                    eof = True
+                    break
+                while chunk:
+                    end = chunk.find(b"\n")
+                    if skip is not None:
+                        if end < 0:
+                            skip += len(chunk)
+                            break
+                        self._emit(SkipEvent(skip + end))
+                        skip = None
+                    elif end < 0:
+                        buf += chunk
+                        if len(buf) > self.line_cap:
+                            skip, buf = len(buf), b""
                         break
-                    total = len(raw)
-                    while not self._stop.is_set():
-                        more = self.stream.readline(1 << 20)
-                        if not more:
-                            break
-                        if more.endswith(b"\n"):
-                            total += len(more) - 1
-                            break
-                        total += len(more)
-                    self._emit(SkipEvent(total))
+                    else:
+                        line = buf + chunk[:end]
+                        buf = b""
+                        if len(line) > self.line_cap:
+                            self._emit(SkipEvent(len(line)))
+                        else:
+                            self._emit(LineEvent(line))
+                    chunk = chunk[end + 1 :]
         except (OSError, ValueError):
             pass
+        if eof:
+            if skip is not None:
+                self._emit(SkipEvent(skip))
+            elif buf:
+                self._emit(LineEvent(buf))
         self._emit(CaughtUpEvent())
         self._emit(EofEvent(0))
 
@@ -394,14 +392,8 @@ class StdinFollower(BaseFollower):
 class SubprocessFollower(BaseFollower):
     """Read tagged-line events from a subprocess (e.g. a privileged follower)."""
 
-    def __init__(
-        self,
-        argv: typing.Sequence[str],
-        *,
-        queue_size: int = 4096,
-        notify: typing.Callable[[], None] | None = None,
-    ):
-        super().__init__(queue_size=queue_size, notify=notify)
+    def __init__(self, argv: typing.Sequence[str]):
+        super().__init__()
         self.argv = list(argv)
         self.proc: subprocess.Popen[bytes] | None = None
 

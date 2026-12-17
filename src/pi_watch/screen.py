@@ -10,9 +10,9 @@ Structured in three layers:
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
 import dataclasses
-import errno
 import fcntl
 import os
 import queue
@@ -134,7 +134,6 @@ def parse_input(buf: bytes, *, flush_bare_esc: bool = False) -> tuple[list[Actio
                         break
                     i = end_idx
                     continue
-                final = buf[end_idx : end_idx + 1]
                 seq = buf[i : end_idx + 1]
                 i = end_idx + 1
                 if seq == b"\x1b[A":
@@ -149,8 +148,6 @@ def parse_input(buf: bytes, *, flush_bare_esc: bool = False) -> tuple[list[Actio
                     actions.append(Action("top"))
                 elif seq in (b"\x1b[F", b"\x1b[4~", b"\x1b[1;5F"):
                     actions.append(Action("bottom"))
-                elif final == b"~":
-                    pass
                 continue
             if nxt == b"O":
                 if i + 2 >= n:
@@ -227,7 +224,7 @@ class ViewportModel:
         self.items: list[Item] = []
         self.rows: list[str] = []
         self._item_starts: list[int] = []
-        self.prompt_ranges: list[tuple[int, int, str]] = []
+        self.prompt_ranges: list[tuple[int, str]] = []
 
         self.follow = True
         self.scroll_top = 0
@@ -253,7 +250,7 @@ class ViewportModel:
         base = self.base_body_height
         if not self._can_pin():
             return False, base, max(0, len(self.rows) - base)
-        p_start, _p_end, _preview = self.prompt_ranges[-1]
+        p_start, _preview = self.prompt_ranges[-1]
         p_vis = p_start + 1
         if self.follow:
             unpinned_top = max(0, len(self.rows) - base)
@@ -281,11 +278,11 @@ class ViewportModel:
         self._item_starts.append(start)
         if isinstance(item, ThinkingItem) and not self.show_thinking:
             return 0
-        new_rows = render_rows(item, self.content_width, wrap_plain=True)
+        new_rows = render_rows(item, self.content_width)
         self.rows.extend(new_rows)
         if isinstance(item, PromptItem):
             preview = one_line(clean(item.text))
-            self.prompt_ranges.append((start, len(self.rows), preview))
+            self.prompt_ranges.append((start, preview))
         return len(new_rows)
 
     def _dropped_marker_row(self) -> str:
@@ -296,7 +293,6 @@ class ViewportModel:
         if len(self.items) < self.max_items + self._trim_batch:
             return
         drop_count = len(self.items) - self.max_items
-        had_marker = self.dropped_items > 0
         old_cut_row = self._item_starts[drop_count]
         del self.items[:drop_count]
         self.dropped_items += drop_count
@@ -309,14 +305,13 @@ class ViewportModel:
         del self._item_starts[:drop_count]
         self._item_starts = [s - row_shift for s in self._item_starts]
         self.prompt_ranges = [
-            (p_start - row_shift, p_end - row_shift, preview)
-            for p_start, p_end, preview in self.prompt_ranges
+            (p_start - row_shift, preview)
+            for p_start, preview in self.prompt_ranges
             if p_start >= old_cut_row
         ]
 
         if not self.follow:
             self.scroll_top = max(0, self.scroll_top - row_shift)
-        _ = had_marker
 
     def append(self, item: Item) -> None:
         """Append one logical item to the transcript buffer."""
@@ -341,16 +336,7 @@ class ViewportModel:
 
     def _anchor_item_index(self) -> int:
         """Find the item index corresponding to the current scroll_top."""
-        if not self._item_starts:
-            return 0
-        lo, hi = 0, len(self._item_starts) - 1
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if self._item_starts[mid] <= self.scroll_top:
-                lo = mid
-            else:
-                hi = mid - 1
-        return lo
+        return max(0, bisect.bisect_right(self._item_starts, self.scroll_top) - 1)
 
     def relayout(self, width: int | None = None, height: int | None = None) -> None:
         """Re-render all logical items for the current (or new) dimensions and settings."""
@@ -417,7 +403,7 @@ class ViewportModel:
     def jump_to_latest_prompt(self) -> None:
         if not self.prompt_ranges:
             return
-        p_start, _p_end, _preview = self.prompt_ranges[-1]
+        p_start, _preview = self.prompt_ranges[-1]
         p_vis = p_start + 1
         unpinned_max = max(0, len(self.rows) - self.base_body_height)
         self.scroll_top = max(0, min(p_vis, unpinned_max))
@@ -433,12 +419,8 @@ class ViewportModel:
 
     def toggle_pinned_prompt(self) -> None:
         self.pinned_prompt_enabled = not self.pinned_prompt_enabled
-        if self.follow:
-            _, _, max_scroll = self._layout_metrics()
-            self.scroll_top = max_scroll
-        else:
-            _, _, max_scroll = self._layout_metrics()
-            self.scroll_top = min(self.scroll_top, max_scroll)
+        if self.follow or self.scroll_top >= self.max_scroll:
+            self.jump_to_bottom()
 
     def handle_action(self, action: Action) -> str | None:
         """Apply one parsed Action. Returns 'quit' or 'interrupt' if the view should exit."""
@@ -473,7 +455,7 @@ class ViewportModel:
             self.jump_to_bottom()
 
     def _pinned_bar(self) -> str:
-        _, _, preview = self.prompt_ranges[-1]
+        _, preview = self.prompt_ranges[-1]
         bar_w = min(self.width, self.content_width)
         hint = " ↑" if bar_w >= 24 else ""
         prefix = "❯ "
@@ -485,37 +467,32 @@ class ViewportModel:
         return f"{PROMPT_BG}{body}{' ' * pad}{RESET}"
 
     def _footer_bar(self, body_height: int) -> str:
-        total = len(self.rows)
         if not self.follow:
             if self.unread_lines > 0:
                 noun = "line" if self.unread_lines == 1 else "lines"
                 left = f" ↓ Jump to bottom · {self.unread_lines} new {noun}"
             else:
                 left = " ↓ Jump to bottom"
+            total = len(self.rows)
             shown_end = min(total, self.scroll_top + body_height)
             right = f"End/G · {shown_end}/{total} " if self.width >= 48 else "End/G "
-            if cells(left) + cells(right) + 1 <= self.width:
-                pad = self.width - cells(left) - cells(right)
-                line = f"{left}{' ' * pad}{right}"
-            else:
-                line = cut(left, self.width)
-                line += " " * max(0, self.width - cells(line))
-            return f"{JUMP_BAR_BG}{BOLD}{line}{RESET}"
-
-        state = "finished" if self.ended else "live"
-        left_parts = [state]
-        if self.status_text:
-            left_parts.append(self.status_text)
-        left = " " + " · ".join(left_parts)
-        think_tag = " · thinking:on" if self.show_thinking else ""
-        right = f"↑↓/wheel scroll · t thinking · q quit{think_tag} "
+            style = f"{JUMP_BAR_BG}{BOLD}"
+        else:
+            state = "finished" if self.ended else "live"
+            left_parts = [state]
+            if self.status_text:
+                left_parts.append(self.status_text)
+            left = " " + " · ".join(left_parts)
+            think_tag = " · thinking:on" if self.show_thinking else ""
+            right = f"↑↓/wheel scroll · t thinking · q quit{think_tag} "
+            style = f"{FOOTER_BG}{DIM}"
         if cells(left) + cells(right) + 1 <= self.width:
             pad = self.width - cells(left) - cells(right)
             line = f"{left}{' ' * pad}{right}"
         else:
             line = cut(left, self.width)
             line += " " * max(0, self.width - cells(line))
-        return f"{FOOTER_BG}{DIM}{line}{RESET}"
+        return f"{style}{line}{RESET}"
 
     def screen_lines(self) -> list[str]:
         """Return the exact list of `self.height` rendered terminal lines."""
@@ -714,7 +691,9 @@ class FullscreenView:
             cols, rows = shutil.get_terminal_size((100, 24))
             self.model.relayout(cols, rows)
             self._write(ALT_SCREEN_ON + CURSOR_HIDE + MOUSE_ON)
-            self._drain_inbox()
+            _, early = self._drain_inbox()
+            if early is not None:
+                return early
             self._write(self.model.render_frame())
 
             while True:
@@ -723,9 +702,7 @@ class FullscreenView:
                     readable, _, _ = select.select([tty_fd, self._wake_r], [], [], timeout)
                 except InterruptedError:
                     continue
-                except OSError as err:
-                    if err.errno == errno.EINTR:
-                        continue
+                except OSError:
                     break
 
                 dirty = False

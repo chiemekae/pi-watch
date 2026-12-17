@@ -119,7 +119,7 @@ def wrap(text: str, width: int) -> list[str]:
     rows: list[str] = []
     for line in text.split("\n"):
         row = ""
-        for token in re.findall(r" *\S+", line.expandtabs(4)):
+        for token in re.findall(r" *[^ ]+", line.expandtabs(4)):
             if row and cells(row) + cells(token) > width:
                 rows.append(row)
                 row, token = "", token.lstrip(" ")
@@ -147,7 +147,7 @@ def clip_ansi(line: str, max_cols: int) -> str:
     """Clip an already-styled SGR line to at most `max_cols` visible columns.
 
     Preserves SGR escapes (zero display width) and ensures RESET is appended if
-    any SGR escape was emitted or the line was truncated.
+    any SGR escape was emitted.
     """
     if max_cols <= 0:
         return ""

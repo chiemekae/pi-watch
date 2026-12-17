@@ -691,6 +691,9 @@ class FullscreenView:
             cols, rows = shutil.get_terminal_size((100, 24))
             self.model.relayout(cols, rows)
             self._write(ALT_SCREEN_ON + CURSOR_HIDE + MOUSE_ON)
+            _, early = self._drain_inbox()
+            if early is not None:
+                return early
             self._write(self.model.render_frame())
 
             while True:

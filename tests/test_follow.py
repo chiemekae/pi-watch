@@ -304,6 +304,40 @@ class InProcessFollowerTests(unittest.TestCase):
             ],
         )
 
+    def test_stdin_follower_handles_chunked_over_cap_and_eof_tails(self) -> None:
+        class ChunkedStream(io.BytesIO):
+            def read(self, size: int | None = -1) -> bytes:
+                limit = 7 if size is None or size < 0 else min(size, 7)
+                return super().read(limit)
+
+        payload = b"x" * 200 + b'\n{"a": 1}\n' + b"y" * 120
+        follower = f.StdinFollower(ChunkedStream(payload), line_cap=50).start()
+        self.addCleanup(follower.stop)
+        got = collect_until(follower.events, lambda e: isinstance(e, f.EofEvent))
+        self.assertEqual(
+            got,
+            [
+                f.SkipEvent(200),
+                f.LineEvent(b'{"a": 1}'),
+                f.SkipEvent(120),
+                f.CaughtUpEvent(),
+                f.EofEvent(0),
+            ],
+        )
+
+        tail_follower = f.StdinFollower(ChunkedStream(b'{"a": 1}\n{"a": 2}'), line_cap=50).start()
+        self.addCleanup(tail_follower.stop)
+        got_tail = collect_until(tail_follower.events, lambda e: isinstance(e, f.EofEvent))
+        self.assertEqual(
+            got_tail,
+            [
+                f.LineEvent(b'{"a": 1}'),
+                f.LineEvent(b'{"a": 2}'),
+                f.CaughtUpEvent(),
+                f.EofEvent(0),
+            ],
+        )
+
     def test_subprocess_follower_decodes_events(self) -> None:
         sdir = self.root / "sessions"
         sdir.mkdir()

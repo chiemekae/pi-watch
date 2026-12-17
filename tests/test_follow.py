@@ -278,7 +278,7 @@ class InProcessFollowerTests(unittest.TestCase):
         after_fds = len(os.listdir("/dev/fd"))
         lines = [e for e in got if isinstance(e, f.LineEvent)]
         self.assertEqual(len(lines), 40)
-        self.assertLessEqual(after_fds - before_fds, 2, f"fds grew from {before_fds} to {after_fds}")
+        self.assertLessEqual(after_fds - before_fds, 1, f"fds grew from {before_fds} to {after_fds}")
 
         s0 = sdir / "s00.jsonl"
         with open(s0, "ab") as handle:
@@ -286,7 +286,7 @@ class InProcessFollowerTests(unittest.TestCase):
         os.utime(s0, (5000, 5000))
         got2 = collect_until(follower.events, lambda e: isinstance(e, f.CaughtUpEvent))
         self.assertEqual(got2, [f.FileEvent("s00.jsonl"), f.LineEvent(b'{"n": 999}'), f.CaughtUpEvent()])
-        self.assertLessEqual(len(os.listdir("/dev/fd")) - before_fds, 2)
+        self.assertLessEqual(len(os.listdir("/dev/fd")) - before_fds, 1)
 
     def test_stdin_follower_reads_lines_and_skips_oversized(self) -> None:
         buf = io.BytesIO(b'{"a": 1}\n' + b"x" * 200 + b'\n{"a": 2}\n')

@@ -286,6 +286,7 @@ class CliPlainTests(unittest.TestCase):
         self.assertIn("All 4 tests passed.", out)
 
     def test_cli_live_stdin_pipe_exits_cleanly_on_sigterm(self) -> None:
+        import select
         import signal
         import time
 
@@ -300,6 +301,11 @@ class CliPlainTests(unittest.TestCase):
             assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
             proc.stdin.write(b'{"type":"model_change","provider":"acme","modelId":"m1"}\n')
             proc.stdin.flush()
+            ready, _, _ = select.select([proc.stdout], [], [], 5.0)
+            if not ready:
+                proc.kill()
+                proc.wait()
+                self.fail("timed out waiting for first output line")
             first = proc.stdout.readline()
             self.assertIn("model: acme/m1", plain(first.decode("utf-8", "replace")))
 
